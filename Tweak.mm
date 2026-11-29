@@ -154,6 +154,24 @@
 #define handleAppDidBecomeActive                _0x_fa02_hba
 #define handleAppWillEnterForeground            _0x_fa03_wef
 #define handleAppDidEnterBackground             _0x_fa04_deb
+#define _sharedNetworkSession                   _0x_z1
+#define _diskIOQueue                            _0x_z2
+#define _audioSessionConfigured                 _0x_z3
+#define _hasAppliedConfigToUI                   _0x_z4
+#define _lastPlayedIdx                          _0x_z5
+#define _lastGainSyncTime                       _0x_z6
+#define _lastPlaylistData                       _0x_z7
+#define _lastVisualSize                         _0x_z8
+#define _lastActiveState                        _0x_z9
+#define _lastPulseState                         _0x_za
+#define _hasRenderedVisual                      _0x_zb
+#define stopPlaybackWatchdog                    _0x_fa05_spd
+#define setupWebViewIfNeeded                    _0x_fa06_swv
+#define precleanPlaylistSongs                   _0x_fa07_pps
+#define volumeSliderEnded                       _0x_fa08_vse
+#define sharedNetSession                        _0x_fa09_sns
+#define downsampleRoundedLogoData               _0x_fa0a_drl
+#define updateTableRowsForTransitionFrom        _0x_fa0b_utr
 
 // --- OPAQUE GUARDS (CHỐNG DỰNG ĐỒ THỊ ĐIỀU KHIỂN CFG TRONG IDA / GHIDRA) ---
 #define PHL_OPAQUE_GUARD() \
@@ -167,10 +185,9 @@
 
 #pragma mark - 🛡️ TẦNG 1: MÃ HÓA CHUỖI TỰ ĐỘNG (XOR ROLLING CIPHER)
 
-// OPTIMIZED: Stack buffer thay NSMutableData → không alloc heap, không GC pressure
+// OPTIMIZED: Stack buffer thay NSMutableData -> khong alloc heap moi lan giai ma
 static inline NSString *PHL_DecryptString(const uint8_t *enc, size_t len) {
-    if (!enc || len == 0) return @"";
-    if (len > 512) return @""; // Safety bound
+    if (!enc || len == 0 || len > 512) return @"";
     uint8_t buf[512];
     uint8_t baseKey = 0x5A;
     for (size_t i = 0; i < len; i++) {
@@ -179,56 +196,18 @@ static inline NSString *PHL_DecryptString(const uint8_t *enc, size_t len) {
     return [[NSString alloc] initWithBytes:buf length:len encoding:NSUTF8StringEncoding] ?: @"";
 }
 
+// OPTIMIZED: Giai ma thang ra C string tren stack (dung cho tang anti-hook C thuan)
+static inline void PHL_DecryptToCString(const uint8_t *enc, size_t len, char *outBuf, size_t cap) {
+    if (!enc || !outBuf || cap == 0) return;
+    size_t n = (len < cap - 1) ? len : (cap - 1);
+    uint8_t baseKey = 0x5A;
+    for (size_t i = 0; i < n; i++) {
+        outBuf[i] = (char)(enc[i] ^ ((baseKey + (uint8_t)i) & 0xFF));
+    }
+    outBuf[n] = '\0';
+}
+
 #define PHL_DEC(name) PHL_DecryptString(kEnc_##name, kLen_##name)
-
-// OPTIMIZED: Cached string getters - decrypt chỉ 1 lần, cache static NSString*
-// Mỗi key được decrypt 1 lần duy nhất qua dispatch_once → không decrypt lại mỗi lần truy cập
-#define PHL_DEFINE_CACHED_KEY(name) \
-    static NSString *_phlKey_##name = nil; \
-    static dispatch_once_t _phlOnce_##name; \
-    dispatch_once(&_phlOnce_##name, ^{ _phlKey_##name = PHL_DecryptString(kEnc_##name, kLen_##name); }); \
-    return _phlKey_##name;
-
-static inline NSString *phlKey_TITLE(void)                 { PHL_DEFINE_CACHED_KEY(TITLE) }
-static inline NSString *phlKey_URL(void)                   { PHL_DEFINE_CACHED_KEY(URL) }
-static inline NSString *phlKey_IS_HOT(void)                { PHL_DEFINE_CACHED_KEY(IS_HOT) }
-static inline NSString *phlKey_ENABLED(void)               { PHL_DEFINE_CACHED_KEY(ENABLED) }
-static inline NSString *phlKey_SONGS(void)                 { PHL_DEFINE_CACHED_KEY(SONGS) }
-static inline NSString *phlKey_PLAYLIST(void)              { PHL_DEFINE_CACHED_KEY(PLAYLIST) }
-static inline NSString *phlKey_SYSTEM_CONTROL(void)        { PHL_DEFINE_CACHED_KEY(SYSTEM_CONTROL) }
-static inline NSString *phlKey_YOUTUBE_MODULE(void)        { PHL_DEFINE_CACHED_KEY(YOUTUBE_MODULE) }
-static inline NSString *phlKey_KILL_SWITCH(void)           { PHL_DEFINE_CACHED_KEY(KILL_SWITCH) }
-static inline NSString *phlKey_BRANDING(void)              { PHL_DEFINE_CACHED_KEY(BRANDING) }
-static inline NSString *phlKey_HEADER_TITLE(void)          { PHL_DEFINE_CACHED_KEY(HEADER_TITLE) }
-static inline NSString *phlKey_TICKER_ANNOUNCEMENT(void)   { PHL_DEFINE_CACHED_KEY(TICKER_ANNOUNCEMENT) }
-static inline NSString *phlKey_FOOTER_COPYRIGHT(void)      { PHL_DEFINE_CACHED_KEY(FOOTER_COPYRIGHT) }
-static inline NSString *phlKey_ADMIN_BUTTON_TEXT(void)     { PHL_DEFINE_CACHED_KEY(ADMIN_BUTTON_TEXT) }
-static inline NSString *phlKey_ADMIN_BUTTON_URL(void)      { PHL_DEFINE_CACHED_KEY(ADMIN_BUTTON_URL) }
-static inline NSString *phlKey_AUDIO_ENGINE(void)          { PHL_DEFINE_CACHED_KEY(AUDIO_ENGINE) }
-static inline NSString *phlKey_MAX_GAIN(void)              { PHL_DEFINE_CACHED_KEY(MAX_GAIN) }
-static inline NSString *phlKey_ANNOUNCEMENT(void)          { PHL_DEFINE_CACHED_KEY(ANNOUNCEMENT) }
-static inline NSString *phlKey_VIP_FEATURED_SONG(void)     { PHL_DEFINE_CACHED_KEY(VIP_FEATURED_SONG) }
-static inline NSString *phlKey_THEME_CUSTOMIZER(void)      { PHL_DEFINE_CACHED_KEY(THEME_CUSTOMIZER) }
-static inline NSString *phlKey_NEON_BORDER_COLOR(void)     { PHL_DEFINE_CACHED_KEY(NEON_BORDER_COLOR) }
-static inline NSString *phlKey_GRADIENT_START_COLOR(void)  { PHL_DEFINE_CACHED_KEY(GRADIENT_START_COLOR) }
-static inline NSString *phlKey_GRADIENT_MID_COLOR(void)    { PHL_DEFINE_CACHED_KEY(GRADIENT_MID_COLOR) }
-static inline NSString *phlKey_GRADIENT_END_COLOR(void)    { PHL_DEFINE_CACHED_KEY(GRADIENT_END_COLOR) }
-static inline NSString *phlKey_FLOATING_ICON(void)         { PHL_DEFINE_CACHED_KEY(FLOATING_ICON) }
-static inline NSString *phlKey_FLOATING_PULSE_GLOW(void)   { PHL_DEFINE_CACHED_KEY(FLOATING_PULSE_GLOW) }
-static inline NSString *phlKey_PHL_PULSE_ANIM(void)        { PHL_DEFINE_CACHED_KEY(PHL_PULSE_ANIM) }
-static inline NSString *phlKey_PHL_CACHEDCONFIGJSON(void)  { PHL_DEFINE_CACHED_KEY(PHL_CACHEDCONFIGJSON) }
-static inline NSString *phlKey_PHL_CACHEDPLAYLIST(void)    { PHL_DEFINE_CACHED_KEY(PHL_CACHEDPLAYLIST) }
-static inline NSString *phlKey_PHL_LASTCOMMITSHA(void)     { PHL_DEFINE_CACHED_KEY(PHL_LASTCOMMITSHA) }
-static inline NSString *phlKey_PHL_LASTCONFIGETAG(void)    { PHL_DEFINE_CACHED_KEY(PHL_LASTCONFIGETAG) }
-static inline NSString *phlKey_PHL_REPEATONESONG(void)     { PHL_DEFINE_CACHED_KEY(PHL_REPEATONESONG) }
-static inline NSString *phlKey_PHL_INDEPENDENTAUDIOGAIN(void) { PHL_DEFINE_CACHED_KEY(PHL_INDEPENDENTAUDIOGAIN) }
-static inline NSString *phlKey_PHLWEBMEDIAPLAYING(void)    { PHL_DEFINE_CACHED_KEY(PHLWEBMEDIAPLAYING) }
-static inline NSString *phlKey_PHLWEBMEDIAPAUSED(void)     { PHL_DEFINE_CACHED_KEY(PHLWEBMEDIAPAUSED) }
-static inline NSString *phlKey_HOME_URL(void)              { PHL_DEFINE_CACHED_KEY(HOME_URL) }
-static inline NSString *phlKey_LOCKED_REASON(void)         { PHL_DEFINE_CACHED_KEY(LOCKED_REASON) }
-
-// Shorthand macro để thay thế toàn bộ PHL_DEC() ở hot paths
-#define KSTR(name) phlKey_##name()
 
 // https://raw.githubusercontent.com/phamlong3539-stack/phl-music-data/main/logo.png
 static const uint8_t kEnc_GITHUB_RAW_LOGO[] = { 0x32, 0x2F, 0x28, 0x2D, 0x2D, 0x65, 0x4F, 0x4E, 0x10, 0x02, 0x13, 0x4B, 0x01, 0x0E, 0x1C, 0x01, 0x1F, 0x09, 0x19, 0x1E, 0x0B, 0x1D, 0x13, 0x1E, 0x1C, 0x07, 0x11, 0x1B, 0x02, 0x59, 0x1B, 0x16, 0x17, 0x54, 0x0C, 0x15, 0x1F, 0x12, 0xEC, 0xEE, 0xEC, 0xE4, 0xB7, 0xB0, 0xB5, 0xBE, 0xA5, 0xFA, 0xFE, 0xEA, 0xEF, 0xE6, 0xA1, 0xFF, 0xF8, 0xFD, 0xBF, 0xFE, 0xE1, 0xE6, 0xFF, 0xF4, 0xB5, 0xFD, 0xFB, 0xEF, 0xFD, 0xB2, 0xF3, 0xFE, 0xC9, 0xCF, 0x8D, 0xCF, 0xCB, 0xC2, 0xC9, 0x89, 0xD8, 0xC7, 0xCD };
@@ -348,6 +327,60 @@ static const size_t kLen_SEC_LIBCYCRIPT = 10;
 static const uint8_t kEnc_SEC_SUBSTRATELOADER[] = { 0x09, 0x2E, 0x3E, 0x2E, 0x2A, 0x2D, 0x01, 0x15, 0x07, 0x2F, 0x0B, 0x04, 0x02, 0x02, 0x1A };
 static const size_t kLen_SEC_SUBSTRATELOADER = 15;
 
+// OPTIMIZED: Cached string getters (dat SAU kEnc_*/kLen_* de khong bao gio loi undeclared identifier)
+// Giai ma dung 1 lan duy nhat qua dispatch_once -> zero alloc, zero XOR loop o runtime
+#define PHL_DEFINE_CACHED_KEY(name) \
+    static NSString *_phlKey_##name = nil; \
+    static dispatch_once_t _phlOnce_##name; \
+    dispatch_once(&_phlOnce_##name, ^{ _phlKey_##name = PHL_DecryptString(kEnc_##name, kLen_##name); }); \
+    return _phlKey_##name;
+
+static inline NSString *phlKey_GITHUB_RAW_LOGO(void)          { PHL_DEFINE_CACHED_KEY(GITHUB_RAW_LOGO) }
+static inline NSString *phlKey_GITHUB_RAW_PLAYLIST(void)      { PHL_DEFINE_CACHED_KEY(GITHUB_RAW_PLAYLIST) }
+static inline NSString *phlKey_GIT_INFO_REFS(void)            { PHL_DEFINE_CACHED_KEY(GIT_INFO_REFS) }
+static inline NSString *phlKey_GITHUB_RAW_BASE(void)          { PHL_DEFINE_CACHED_KEY(GITHUB_RAW_BASE) }
+static inline NSString *phlKey_GITHUB_RAW_CFG(void)           { PHL_DEFINE_CACHED_KEY(GITHUB_RAW_CFG) }
+static inline NSString *phlKey_GITHUB_API_CFG(void)           { PHL_DEFINE_CACHED_KEY(GITHUB_API_CFG) }
+static inline NSString *phlKey_SYSTEM_CONTROL(void)           { PHL_DEFINE_CACHED_KEY(SYSTEM_CONTROL) }
+static inline NSString *phlKey_KILL_SWITCH(void)              { PHL_DEFINE_CACHED_KEY(KILL_SWITCH) }
+static inline NSString *phlKey_YOUTUBE_MODULE(void)           { PHL_DEFINE_CACHED_KEY(YOUTUBE_MODULE) }
+static inline NSString *phlKey_VIP_FEATURED_SONG(void)        { PHL_DEFINE_CACHED_KEY(VIP_FEATURED_SONG) }
+static inline NSString *phlKey_BRANDING(void)                 { PHL_DEFINE_CACHED_KEY(BRANDING) }
+static inline NSString *phlKey_HEADER_TITLE(void)             { PHL_DEFINE_CACHED_KEY(HEADER_TITLE) }
+static inline NSString *phlKey_TICKER_ANNOUNCEMENT(void)      { PHL_DEFINE_CACHED_KEY(TICKER_ANNOUNCEMENT) }
+static inline NSString *phlKey_FOOTER_COPYRIGHT(void)         { PHL_DEFINE_CACHED_KEY(FOOTER_COPYRIGHT) }
+static inline NSString *phlKey_ADMIN_BUTTON_TEXT(void)        { PHL_DEFINE_CACHED_KEY(ADMIN_BUTTON_TEXT) }
+static inline NSString *phlKey_ADMIN_BUTTON_URL(void)         { PHL_DEFINE_CACHED_KEY(ADMIN_BUTTON_URL) }
+static inline NSString *phlKey_AUDIO_ENGINE(void)             { PHL_DEFINE_CACHED_KEY(AUDIO_ENGINE) }
+static inline NSString *phlKey_MAX_GAIN(void)                 { PHL_DEFINE_CACHED_KEY(MAX_GAIN) }
+static inline NSString *phlKey_ANNOUNCEMENT(void)             { PHL_DEFINE_CACHED_KEY(ANNOUNCEMENT) }
+static inline NSString *phlKey_SONGS(void)                    { PHL_DEFINE_CACHED_KEY(SONGS) }
+static inline NSString *phlKey_PLAYLIST(void)                 { PHL_DEFINE_CACHED_KEY(PLAYLIST) }
+static inline NSString *phlKey_TITLE(void)                    { PHL_DEFINE_CACHED_KEY(TITLE) }
+static inline NSString *phlKey_URL(void)                      { PHL_DEFINE_CACHED_KEY(URL) }
+static inline NSString *phlKey_IS_HOT(void)                   { PHL_DEFINE_CACHED_KEY(IS_HOT) }
+static inline NSString *phlKey_ENABLED(void)                  { PHL_DEFINE_CACHED_KEY(ENABLED) }
+static inline NSString *phlKey_HOME_URL(void)                 { PHL_DEFINE_CACHED_KEY(HOME_URL) }
+static inline NSString *phlKey_LOCKED_REASON(void)            { PHL_DEFINE_CACHED_KEY(LOCKED_REASON) }
+static inline NSString *phlKey_PHLWEBMEDIAPLAYING(void)       { PHL_DEFINE_CACHED_KEY(PHLWEBMEDIAPLAYING) }
+static inline NSString *phlKey_PHLWEBMEDIAPAUSED(void)        { PHL_DEFINE_CACHED_KEY(PHLWEBMEDIAPAUSED) }
+static inline NSString *phlKey_PHL_CACHEDCONFIGJSON(void)     { PHL_DEFINE_CACHED_KEY(PHL_CACHEDCONFIGJSON) }
+static inline NSString *phlKey_PHL_CACHEDPLAYLIST(void)       { PHL_DEFINE_CACHED_KEY(PHL_CACHEDPLAYLIST) }
+static inline NSString *phlKey_PHL_LASTCOMMITSHA(void)        { PHL_DEFINE_CACHED_KEY(PHL_LASTCOMMITSHA) }
+static inline NSString *phlKey_PHL_LASTCONFIGETAG(void)       { PHL_DEFINE_CACHED_KEY(PHL_LASTCONFIGETAG) }
+static inline NSString *phlKey_PHL_REPEATONESONG(void)        { PHL_DEFINE_CACHED_KEY(PHL_REPEATONESONG) }
+static inline NSString *phlKey_PHL_INDEPENDENTAUDIOGAIN(void) { PHL_DEFINE_CACHED_KEY(PHL_INDEPENDENTAUDIOGAIN) }
+static inline NSString *phlKey_THEME_CUSTOMIZER(void)         { PHL_DEFINE_CACHED_KEY(THEME_CUSTOMIZER) }
+static inline NSString *phlKey_NEON_BORDER_COLOR(void)        { PHL_DEFINE_CACHED_KEY(NEON_BORDER_COLOR) }
+static inline NSString *phlKey_GRADIENT_START_COLOR(void)     { PHL_DEFINE_CACHED_KEY(GRADIENT_START_COLOR) }
+static inline NSString *phlKey_GRADIENT_MID_COLOR(void)       { PHL_DEFINE_CACHED_KEY(GRADIENT_MID_COLOR) }
+static inline NSString *phlKey_GRADIENT_END_COLOR(void)       { PHL_DEFINE_CACHED_KEY(GRADIENT_END_COLOR) }
+static inline NSString *phlKey_FLOATING_ICON(void)            { PHL_DEFINE_CACHED_KEY(FLOATING_ICON) }
+static inline NSString *phlKey_FLOATING_PULSE_GLOW(void)      { PHL_DEFINE_CACHED_KEY(FLOATING_PULSE_GLOW) }
+static inline NSString *phlKey_PHL_PULSE_ANIM(void)           { PHL_DEFINE_CACHED_KEY(PHL_PULSE_ANIM) }
+
+#define KSTR(name) phlKey_##name()
+
 #pragma mark - 🛡️ TẦNG 2: BẢO MẬT CHỐNG DEBUG & HOOK (ANTI-LLDB, ANTI-FRIDA, ANTI-ATTACH)
 
 PHL_HIDDEN static inline void PHL_EnforceSecuritySanity(void) {
@@ -371,23 +404,24 @@ PHL_HIDDEN static inline void PHL_EnforceSecuritySanity(void) {
         }
     }
     uint32_t count = _dyld_image_count();
-    NSString *fg = PHL_DecryptString(kEnc_SEC_FRIDAGADGET, kLen_SEC_FRIDAGADGET);
-    NSString *fa = PHL_DecryptString(kEnc_SEC_FRIDA_AGENT, kLen_SEC_FRIDA_AGENT);
-    NSString *cj = PHL_DecryptString(kEnc_SEC_CYNJECT, kLen_SEC_CYNJECT);
-    NSString *cy = PHL_DecryptString(kEnc_SEC_LIBCYCRIPT, kLen_SEC_LIBCYCRIPT);
+    char fg[32], fa[32], cj[32], cy[32];
+    PHL_DecryptToCString(kEnc_SEC_FRIDAGADGET, kLen_SEC_FRIDAGADGET, fg, sizeof(fg));
+    PHL_DecryptToCString(kEnc_SEC_FRIDA_AGENT, kLen_SEC_FRIDA_AGENT, fa, sizeof(fa));
+    PHL_DecryptToCString(kEnc_SEC_CYNJECT, kLen_SEC_CYNJECT, cj, sizeof(cj));
+    PHL_DecryptToCString(kEnc_SEC_LIBCYCRIPT, kLen_SEC_LIBCYCRIPT, cy, sizeof(cy));
     for (uint32_t i = 0; i < count; i++) {
         const char *img = _dyld_get_image_name(i);
         if (img) {
-            if (strstr(img, fg.UTF8String) || strstr(img, fa.UTF8String) || strstr(img, cj.UTF8String) || strstr(img, cy.UTF8String)) {
+            if (strstr(img, fg) || strstr(img, fa) || strstr(img, cj) || strstr(img, cy)) {
                 exit(0);
             }
         }
     }
 }
 
-// OPTIMIZED: Security watchdog đã bị loại bỏ để CHỐNG NÓNG MÁY
-// Kiểm tra bảo mật chỉ chạy MỘT LẦN tại LibraryEntryPoint, không lặp lại
-PHL_HIDDEN static void PHL_StartSecurityWatchdog(void) { /* no-op stub */ }
+// OPTIMIZED: Loai bo timer scan 500+ dyld images moi 15 giay (nguyen nhan chinh gay nong may khi choi game).
+// Kiem tra bao mat chi chay 1 lan luc khoi tao LibraryEntryPoint().
+PHL_HIDDEN static void PHL_StartSecurityWatchdog(void) { }
 
 typedef NS_ENUM(NSInteger, TransportButtonKind) {
     TransportButtonKindPrevious = 0,
@@ -431,7 +465,12 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
 
 #pragma mark - Nút Điều Khiển Vector UI
 
-@interface PHLTransportButton : UIButton
+@interface PHLTransportButton : UIButton {
+    CGSize _lastVisualSize;
+    BOOL _lastActiveState;
+    BOOL _lastPulseState;
+    BOOL _hasRenderedVisual;
+}
 @property (nonatomic, assign) TransportButtonKind iconKind;
 @property (nonatomic, assign) BOOL activeState;
 @property (nonatomic, assign) BOOL pulseHighlight;
@@ -455,6 +494,8 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     _iconKind = kind;
     _activeState = NO;
     _pulseHighlight = NO;
+    _hasRenderedVisual = NO;
+    _lastVisualSize = CGSizeZero;
 
     self.layer.cornerRadius = 8.0f;
     self.layer.borderWidth = 1.15f;
@@ -482,19 +523,19 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // OPTIMIZED: Dirty-check - chỉ refresh khi kích thước thực sự thay đổi
-    CGSize newSz = self.bounds.size;
-    if (CGSizeEqualToSize(newSz, _lastVisualSize) && !self.pulseHighlight) return;
-    _lastVisualSize = newSz;
+    if (_hasRenderedVisual && CGSizeEqualToSize(self.bounds.size, _lastVisualSize)) return;
     [self refreshTransportVisual];
 }
 
 - (void)triggerPulseMark {
     self.pulseHighlight = YES;
     [self refreshTransportVisual];
+    __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        self.pulseHighlight = NO;
-        [self refreshTransportVisual];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.pulseHighlight = NO;
+        [strongSelf refreshTransportVisual];
     });
 }
 
@@ -503,9 +544,26 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     CGFloat h = self.bounds.size.height;
     if (w <= 1.0f || h <= 1.0f) return;
 
-    BOOL marked = self.activeState || self.pulseHighlight;
+    CGSize curSz = self.bounds.size;
+    BOOL curActive = self.activeState;
+    BOOL curPulse = self.pulseHighlight;
+    if (_hasRenderedVisual &&
+        CGSizeEqualToSize(curSz, _lastVisualSize) &&
+        curActive == _lastActiveState &&
+        curPulse == _lastPulseState) {
+        return;
+    }
+    _lastVisualSize = curSz;
+    _lastActiveState = curActive;
+    _lastPulseState = curPulse;
+    _hasRenderedVisual = YES;
+
+    BOOL marked = curActive || curPulse;
     CGFloat cx = w * 0.5f;
     CGFloat cy = h * 0.5f;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
 
     if (self.iconKind == TransportButtonKindPlayPause) {
         self.backgroundColor = self.activeState
@@ -588,6 +646,7 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
             self.markerDotLayer.cornerRadius = 1.5f;
         }
     }
+    [CATransaction commit];
 }
 
 @end
@@ -641,7 +700,6 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     NSDictionary *_featuredVipSong;
     NSString *_statusMsg;
     NSInteger _idx;
-    NSInteger _lastPlayedIdx; // Track bài trước để diff-reload
     BOOL _menuOpen;
     BOOL _repOne;
     float _gain;
@@ -681,6 +739,15 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     UIColor *_pendingNeonColor;
     NSArray *_pendingGradientColors;
     BOOL _enablePulseGlow;
+
+    // OPTIMIZED ENGINE STATE
+    NSURLSession *_sharedNetworkSession;
+    dispatch_queue_t _diskIOQueue;
+    BOOL _audioSessionConfigured;
+    BOOL _hasAppliedConfigToUI;
+    NSInteger _lastPlayedIdx;
+    CFAbsoluteTime _lastGainSyncTime;
+    NSData *_lastPlaylistData;
 }
 + (instancetype)sharedInstance;
 - (void)initializeFramework;
@@ -725,6 +792,32 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     return clean;
 }
 
+- (NSArray *)precleanPlaylistSongs:(NSArray *)rawSongs {
+    if (![rawSongs isKindOfClass:[NSArray class]]) return @[];
+    UIFont *cellFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    NSDictionary *attrs = @{ NSFontAttributeName: cellFont };
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:rawSongs.count];
+    NSString *kTitle = KSTR(TITLE);
+    NSString *kIsHot = KSTR(IS_HOT);
+    for (id obj in rawSongs) {
+        if (![obj isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *song = (NSDictionary *)obj;
+        NSMutableDictionary *m = [song mutableCopy];
+        NSString *rawTitle = song[kTitle] ?: @"Bài hát chưa đặt tên";
+        BOOL detectedHot = NO;
+        NSString *clean = [self cleanTitleForSong:rawTitle isHot:&detectedHot];
+        BOOL isHot = [song[kIsHot] boolValue] || detectedHot;
+        m[@"clean_title"] = clean;
+        m[@"clean_is_hot"] = @(isHot);
+        if (isHot) {
+            CGSize sz = [clean sizeWithAttributes:attrs];
+            m[@"clean_width"] = @(ceilf((float)sz.width));
+        }
+        [result addObject:m];
+    }
+    return result;
+}
+
 static inline NSString *GetNuclearCleanAndAdBlockJS(void) {
     return @"(function(){\n"
             "  var css = 'ytm-mobile-topbar-renderer, ytm-search-header, [role=\"search\"], \\\n"
@@ -754,6 +847,7 @@ static inline NSString *GetNuclearCleanAndAdBlockJS(void) {
             "  }\n"
             "  var musicFilterTriggered = false;\n"
             "  function executePurge(){\n"
+            "    if(document.hidden) return;\n"
             "    if(!musicFilterTriggered && (window.location.pathname === '/' || window.location.pathname === '')){\n"
             "      var chips = document.querySelectorAll('ytm-chip-cloud-chip-renderer, ytm-feed-filter-chip-bar-renderer button, [role=\"tab\"], .chip-container button');\n"
             "      for(var i=0; i<chips.length; i++){\n"
@@ -769,24 +863,23 @@ static inline NSString *GetNuclearCleanAndAdBlockJS(void) {
             "        }\n"
             "      }\n"
             "    }\n"
-            "    document.querySelectorAll('ytm-mobile-topbar-renderer, ytm-search-header, [role=\"search\"], .ad-container, ytm-pivot-bar-renderer').forEach(function(el){\n"
-            "      try{ el.remove(); }catch(x){}\n"
-            "    });\n"
             "    var skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .videoAdUiSkipButton, .ytp-ad-skip-button-slot button');\n"
             "    if(skip) { try{ skip.click(); }catch(x){} }\n"
             "    var ad = document.querySelector('.ad-showing, .ad-interrupting');\n"
-            "    var vid = document.querySelector('video');\n"
-            "    if(ad && vid && !isNaN(vid.duration)){\n"
-            "      vid.muted = true;\n"
-            "      vid.playbackRate = 16.0;\n"
-            "      vid.currentTime = vid.duration;\n"
+            "    if(ad){\n"
+            "      var vid = document.querySelector('video');\n"
+            "      if(vid && !isNaN(vid.duration)){\n"
+            "        vid.muted = true;\n"
+            "        vid.playbackRate = 16.0;\n"
+            "        vid.currentTime = vid.duration;\n"
+            "      }\n"
             "    }\n"
             "  }\n"
             "  executePurge();\n"
             "  if(!window.__phlObserverActive){\n"
             "    window.__phlObserverActive = true;\n"
             "    var obs = new MutationObserver(function(){\n"
-            "      if(!window.__phlThrottle){ window.__phlThrottle = setTimeout(function(){ executePurge(); window.__phlThrottle = null; }, 500); }\n"
+            "      if(!window.__phlThrottle){ window.__phlThrottle = setTimeout(function(){ executePurge(); window.__phlThrottle = null; }, 900); }\n"
             "    });\n"
             "    if(document.body){ obs.observe(document.body, {childList: true, subtree: true}); }\n"
             "  }\n"
@@ -802,6 +895,7 @@ static inline NSString *GetAudioBridgeJS(void) {
             "      nodes: new WeakMap(),\n"
             "      pauseAll: function(){\n"
             "        document.querySelectorAll('video,audio').forEach(function(e){ try{e.pause();}catch(x){} });\n"
+            "        if(this.ctx && this.ctx.state === 'running'){ this.ctx.suspend().catch(function(){}); }\n"
             "      },\n"
             "      ensureContext: function(){\n"
             "        if(!this.ctx){\n"
@@ -816,36 +910,31 @@ static inline NSString *GetAudioBridgeJS(void) {
             "        var self = this;\n"
             "        if(!e.__phlPlayHooked){\n"
             "          e.__phlPlayHooked = true;\n"
-            // --- FIX v2.2: Thêm 'timeupdate' để bắt được autoplay của YouTube ---
-            // 'play' bắt khi user nhấn play / autoplay bắt đầu
-            "          e.addEventListener('play', function(){\n"
+            // OPTIMIZED: Dung 'play' + 'playing' thay 'timeupdate' (timeupdate ban 4-10Hz gay ton CPU)
+            "          var notifyPlaying = function(){\n"
             "            self.applyToElement(e);\n"
-            "            e.__phlTimeupdateNotified = false;\n"
-            "            if(window.webkit && window.webkit.messageHandlers &&\n"
-            "               window.webkit.messageHandlers.phlWebMediaPlaying){\n"
-            "              window.webkit.messageHandlers.phlWebMediaPlaying.postMessage('playing');\n"
-            "            }\n"
-            "          }, true);\n"
-            // 'timeupdate' bắt được trường hợp autoplay tiếp tục mà không fire 'play' event
-            "          e.addEventListener('timeupdate', function(){\n"
-            "            if(!e.paused && !e.__phlTimeupdateNotified && e.currentTime > 0.3){\n"
-            "              e.__phlTimeupdateNotified = true;\n"
+            "            if(!e.__phlPlayNotified){\n"
+            "              e.__phlPlayNotified = true;\n"
             "              if(window.webkit && window.webkit.messageHandlers &&\n"
             "                 window.webkit.messageHandlers.phlWebMediaPlaying){\n"
             "                window.webkit.messageHandlers.phlWebMediaPlaying.postMessage('playing');\n"
             "              }\n"
             "            }\n"
-            "          }, true);\n"
-            // 'pause' reset flag để lần play tiếp theo sẽ fire lại notification
+            "          };\n"
+            "          e.addEventListener('play', notifyPlaying, true);\n"
+            "          e.addEventListener('playing', notifyPlaying, true);\n"
             "          e.addEventListener('pause', function(){\n"
-            "            e.__phlTimeupdateNotified = false;\n"
+            "            e.__phlPlayNotified = false;\n"
             "            var allPaused = true;\n"
             "            document.querySelectorAll('video,audio').forEach(function(el){\n"
             "              if(!el.paused) allPaused = false;\n"
             "            });\n"
-            "            if(allPaused && window.webkit && window.webkit.messageHandlers &&\n"
-            "               window.webkit.messageHandlers.phlWebMediaPaused){\n"
-            "              window.webkit.messageHandlers.phlWebMediaPaused.postMessage('paused');\n"
+            "            if(allPaused){\n"
+            "              if(self.ctx && self.ctx.state === 'running'){ self.ctx.suspend().catch(function(){}); }\n"
+            "              if(window.webkit && window.webkit.messageHandlers &&\n"
+            "                 window.webkit.messageHandlers.phlWebMediaPaused){\n"
+            "                window.webkit.messageHandlers.phlWebMediaPaused.postMessage('paused');\n"
+            "              }\n"
             "            }\n"
             "          }, true);\n"
             "        }\n"
@@ -926,26 +1015,27 @@ static inline NSString *GetAudioBridgeJS(void) {
         _adminTargetURL = @"https://phamlong09.store";
         _maxAllowedGain = 3.0f;
 
-        // MẶC ĐỊNH PHÁT TUẦN HOÀN TOÀN BỘ DANH SÁCH (1 -> 10 -> 1)
-        // OPTIMIZED: Cache key string 1 lần, tránh double lookup (objectForKey + floatForKey)
-        NSString *kRepeat = KSTR(PHL_REPEATONESONG);
-        NSString *kGain   = KSTR(PHL_INDEPENDENTAUDIOGAIN);
-        _repOne = [ud objectForKey:kRepeat] ? [ud boolForKey:kRepeat] : NO;
-        float savedGain = [ud objectForKey:kGain] ? [ud floatForKey:kGain] : 1.0f;
-        _gain = (savedGain > 0.01f && savedGain <= 5.0f) ? savedGain : 1.0f; // Sanity clamp
-        _lastKnownCommitSHA = [ud stringForKey:KSTR(PHL_LASTCOMMITSHA)];
-        _lastConfigETag = [ud stringForKey:KSTR(PHL_LASTCONFIGETAG)];
+        _lastPlayedIdx = -1;
+        _lastGainSyncTime = 0;
+        _audioSessionConfigured = NO;
+        _hasAppliedConfigToUI = NO;
+        _diskIOQueue = dispatch_queue_create("com.phl.diskio", DISPATCH_QUEUE_SERIAL);
 
-        // OPTIMIZED: Shared network session với config chuẩn, timeout, HTTP/2
         NSURLSessionConfiguration *netCfg = [NSURLSessionConfiguration defaultSessionConfiguration];
-        netCfg.timeoutIntervalForRequest = 10.0;
+        netCfg.timeoutIntervalForRequest = 8.0;
         netCfg.timeoutIntervalForResource = 20.0;
         netCfg.waitsForConnectivity = NO;
         netCfg.HTTPMaximumConnectionsPerHost = 2;
         _sharedNetworkSession = [NSURLSession sessionWithConfiguration:netCfg];
-        _lastPlayedIdx = -1;
-        _audioSessionQueue = dispatch_queue_create("com.phl.audiosession", DISPATCH_QUEUE_SERIAL);
-        _diskIOQueue = dispatch_queue_create("com.phl.diskio", DISPATCH_QUEUE_SERIAL);
+
+        // MẶC ĐỊNH PHÁT TUẦN HOÀN TOÀN BỘ DANH SÁCH (1 -> 10 -> 1)
+        NSString *kRepeat = KSTR(PHL_REPEATONESONG);
+        NSString *kGain   = KSTR(PHL_INDEPENDENTAUDIOGAIN);
+        _repOne = [ud objectForKey:kRepeat] ? [ud boolForKey:kRepeat] : NO;
+        float savedGain = [ud objectForKey:kGain] ? [ud floatForKey:kGain] : 1.0f;
+        _gain = (savedGain >= 0.0f && savedGain <= 5.0f) ? savedGain : 1.0f;
+        _lastKnownCommitSHA = [ud stringForKey:KSTR(PHL_LASTCOMMITSHA)];
+        _lastConfigETag = [ud stringForKey:KSTR(PHL_LASTCONFIGETAG)];
 
         // FIX v2.5: Mặc định theme Màu Hồng #FF85C0 và hiệu ứng thở nút nổi
         _enablePulseGlow = YES;
@@ -956,10 +1046,9 @@ static inline NSString *GetAudioBridgeJS(void) {
             (id)[UIColor colorWithRed:0.07 green:0.01 blue:0.05 alpha:1.0].CGColor
         ];
 
-        // 1. NẠP PLAYLIST ĐÃ LƯU TỪ TRƯỚC (HIỆN DANH SÁCH BÀI HÁT TỨC THÌ)
+        // 1. NẠP PLAYLIST ĐÃ LƯU TỪ TRƯỚC & PRE-CLEAN MỘT LẦN DUY NHẤT
         NSArray *cachedPlay = [ud arrayForKey:KSTR(PHL_CACHEDPLAYLIST)];
         if (cachedPlay && [cachedPlay isKindOfClass:[NSArray class]] && cachedPlay.count > 0) {
-            // Pre-clean ngay khi load cache để cellForRow không tính lại mỗi lần scroll
             [_playlist addObjectsFromArray:[self precleanPlaylistSongs:cachedPlay]];
             _statusMsg = nil;
         }
@@ -974,11 +1063,9 @@ static inline NSString *GetAudioBridgeJS(void) {
             }
         }
         if (cachedCfg && [cachedCfg isKindOfClass:[NSDictionary class]]) {
-            _cachedAdminConfig = cachedCfg;
             [self applyRemoteAdminConfig:cachedCfg];
         }
-
-        // KHÔNG gọi configureAudioSession tại init - lazy, chỉ gọi khi bắt đầu phát nhạc
+        // OPTIMIZED: Khong goi configureAudioSession luc init (lazy khi phat bai dau)
 
         // LẮNG NGHE NGẮT PHIÊN ÂM THANH (CUỘC GỌI ĐẾN / BÁO THỨC) ĐỂ TỰ ĐỘNG TIẾP TỤC PHÁT
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -1101,22 +1188,33 @@ static inline NSString *GetAudioBridgeJS(void) {
 
 #pragma mark - 🛡️ WATCHDOG CHỐNG IM LẶNG (CHỐNG LỖI MẤT KẾT NỐI / RƠI RỤNG NOTIFICATION)
 
+- (NSURLSession *)sharedNetSession {
+    return _sharedNetworkSession ?: [NSURLSession sharedSession];
+}
+
 - (void)startPlaybackWatchdog {
-    if (_playbackWatchdogTimer) {
-        [_playbackWatchdogTimer invalidate];
-        _playbackWatchdogTimer = nil;
-    }
+    if (_playbackWatchdogTimer && _playbackWatchdogTimer.isValid) return;
     _playbackWatchdogTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
                                                               target:self
                                                             selector:@selector(checkPlaybackWatchdog)
                                                             userInfo:nil
                                                              repeats:YES];
-    _playbackWatchdogTimer.tolerance = 0.5; // Cho phép OS trì hoãn 0.5s để coalesce timer
+    _playbackWatchdogTimer.tolerance = 0.6;
+}
+
+- (void)stopPlaybackWatchdog {
+    if (_playbackWatchdogTimer) {
+        [_playbackWatchdogTimer invalidate];
+        _playbackWatchdogTimer = nil;
+    }
 }
 
 - (void)checkPlaybackWatchdog {
-    if (!_player || !_playerItem) return;
-    if (_pausedByYouTube) return; // YouTube đang phát -> không can thiệp
+    if (!_player || !_playerItem) {
+        [self stopPlaybackWatchdog];
+        return;
+    }
+    if (_pausedByYouTube || _isTransitioningTrack) return;
 
     // 1. Nếu item bị lỗi mạng (404/SSL/hết hạn) -> Chuyển ngay bài tiếp theo
     if (_playerItem.status == AVPlayerItemStatusFailed) {
@@ -1124,25 +1222,28 @@ static inline NSString *GetAudioBridgeJS(void) {
         return;
     }
 
-    // 2. Kiểm tra nếu thời gian chạy đã chạm hoặc vượt quá thời lượng bài hát
+    // 2. Nếu user thực sự PAUSE (không phải đang buffering mạng) -> Dừng watchdog để 0% CPU
+    if (@available(iOS 10.0, *)) {
+        if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) {
+            [self stopPlaybackWatchdog];
+            [self syncPlayPauseButton];
+            return;
+        }
+    }
+
+    // 3. Kiểm tra nếu thời gian chạy đã chạm hoặc vượt quá thời lượng bài hát
     CMTime cur = _player.currentTime;
     CMTime dur = _playerItem.duration;
     if (CMTIME_IS_VALID(cur) && CMTIME_IS_VALID(dur) && dur.value > 0) {
         Float64 cSec = CMTimeGetSeconds(cur);
         Float64 dSec = CMTimeGetSeconds(dur);
         if (dSec > 1.5 && cSec >= (dSec - 0.45)) {
-            // Đã hết bài nhưng hệ điều hành không bắn notification -> Watchdog chủ động chuyển bài!
             [self advanceToNextTrackAuto];
             return;
         }
     }
 
-    // 3. Nếu đang pause (rate=0) → dừng watchdog, không cần polling
-    if (_player.rate <= 0.01f) {
-        [self stopPlaybackWatchdog];
-        return;
-    }
-    // 4. Đồng bộ nút UI Play/Pause chỉ khi đang phát
+    // 4. Đồng bộ nút UI Play/Pause (siêu nhẹ nhờ dirty-check)
     [self syncPlayPauseButton];
 }
 
@@ -1153,14 +1254,17 @@ static inline NSString *GetAudioBridgeJS(void) {
         if ([type unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan) {
             if (self->_player && self->_player.rate > 0.01f) {
                 [self->_player pause];
+                [self stopPlaybackWatchdog];
                 [self syncPlayPauseButton];
             }
         } else if ([type unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) {
             NSNumber *opt = note.userInfo[AVAudioSessionInterruptionOptionKey];
             if (opt && ([opt unsignedIntegerValue] & AVAudioSessionInterruptionOptionShouldResume)) {
                 if (self->_player && self->_playerItem) {
+                    self->_audioSessionConfigured = NO;
                     [self configureAudioSession];
                     [self->_player play];
+                    [self startPlaybackWatchdog];
                     [self syncPlayPauseButton];
                 }
             }
@@ -1169,14 +1273,13 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)configureAudioSession {
-    if (_audioSessionConfigured) return; // Guard: tránh gọi lặp lại không cần thiết
+    // Chỉ setCategory/setActive 1 lần (tránh lặp mỗi lần chuyển bài gây nghẽn AudioSession)
+    if (_audioSessionConfigured) return;
     _audioSessionConfigured = YES;
-    dispatch_async(_audioSessionQueue ?: dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSError *err = nil;
-        AVAudioSession *s = [AVAudioSession sharedInstance];
-        [s setCategory:AVAudioSessionCategoryPlayback withOptions:(AVAudioSessionCategoryOptionMixWithOthers | AVAudioSessionCategoryOptionAllowAirPlay) error:&err];
-        [s setActive:YES error:&err];
-    });
+    NSError *err = nil;
+    AVAudioSession *s = [AVAudioSession sharedInstance];
+    [s setCategory:AVAudioSessionCategoryPlayback withOptions:(AVAudioSessionCategoryOptionMixWithOthers | AVAudioSessionCategoryOptionAllowAirPlay) error:&err];
+    [s setActive:YES error:&err];
 }
 
 - (void)pauseWebMediaIfPlaying {
@@ -1188,6 +1291,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 - (void)pauseStreamPlayerIfPlaying {
     if (_player && _player.rate > 0.01f) {
         [_player pause];
+        [self stopPlaybackWatchdog];
         [self syncPlayPauseButton];
     }
 }
@@ -1198,7 +1302,7 @@ static inline NSString *GetAudioBridgeJS(void) {
         item.audioMix = nil;
         return;
     }
-    // OPTIMIZED: Dùng async thay vì blockin call tracksWithMediaType trên main thread
+    // OPTIMIZED: Load track metadata bất đồng bộ tránh block main thread lúc mở bài
     AVAsset *asset = item.asset;
     __weak AVPlayerItem *weakItem = item;
     [asset loadValuesAsynchronouslyForKeys:@[@"tracks"] completionHandler:^{
@@ -1206,17 +1310,24 @@ static inline NSString *GetAudioBridgeJS(void) {
         if (st != AVKeyValueStatusLoaded) return;
         NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeAudio];
         if (!tracks || tracks.count == 0) return;
-        AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
-        NSMutableArray *arr = [NSMutableArray array];
-        for (AVAssetTrack *t in tracks) {
-            AVMutableAudioMixInputParameters *p = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:t];
-            [p setVolume:gain atTime:kCMTimeZero];
-            [arr addObject:p];
-        }
-        mix.inputParameters = arr;
+
         dispatch_async(dispatch_get_main_queue(), ^{
             AVPlayerItem *strongItem = weakItem;
-            if (strongItem) strongItem.audioMix = mix;
+            if (!strongItem || self->_playerItem != strongItem) return;
+            float latestGain = self->_gain;
+            if (latestGain <= 1.001f) {
+                strongItem.audioMix = nil;
+                return;
+            }
+            AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
+            NSMutableArray *arr = [NSMutableArray arrayWithCapacity:tracks.count];
+            for (AVAssetTrack *t in tracks) {
+                AVMutableAudioMixInputParameters *p = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:t];
+                [p setVolume:latestGain atTime:kCMTimeZero];
+                [arr addObject:p];
+            }
+            mix.inputParameters = arr;
+            strongItem.audioMix = mix;
         });
     }];
 }
@@ -1232,14 +1343,25 @@ static inline NSString *GetAudioBridgeJS(void) {
     }
 
     if (_gainLbl) {
-        _gainLbl.text = [NSString stringWithFormat:@"%.0f%%", _gain * 100.0f];
+        NSString *pct = [NSString stringWithFormat:@"%.0f%%", _gain * 100.0f];
+        if (![_gainLbl.text isEqualToString:pct]) {
+            _gainLbl.text = pct;
+        }
     }
 
     if (_player) {
         _player.volume = MIN(1.0f, _gain);
-        if (_player.currentItem) {
-            [self applyGainToItem:_player.currentItem gain:_gain];
-        }
+    }
+
+    // Throttle IPC JS & AudioMix rebuild (~11Hz tối đa khi kéo slider), luôn chạy ngay khi persist:YES
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (!persist && (now - _lastGainSyncTime) < 0.09) {
+        return;
+    }
+    _lastGainSyncTime = now;
+
+    if (_player && _player.currentItem) {
+        [self applyGainToItem:_player.currentItem gain:_gain];
     }
 
     if (_web) {
@@ -1271,31 +1393,57 @@ static inline NSString *GetAudioBridgeJS(void) {
     return [UIApplication sharedApplication].windows.firstObject ?: [UIApplication sharedApplication].keyWindow;
 }
 
+// OPTIMIZED: Thu nhỏ logo từ 1254x1254 xuống 40x40pt + cắt tròn sẵn -> giảm 76x VRAM & tắt offscreen render pass GPU
+- (UIImage *)downsampleRoundedLogoData:(NSData *)rawData scale:(CGFloat)scale {
+    if (!rawData || rawData.length == 0) return nil;
+    UIImage *raw = [UIImage imageWithData:rawData];
+    if (!raw) return nil;
+    CGSize targetSz = CGSizeMake(40.0f, 40.0f);
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.opaque = NO;
+    fmt.scale = scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:targetSz format:fmt];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGRect r = CGRectMake(0, 0, targetSz.width, targetSz.height);
+        [[UIBezierPath bezierPathWithOvalInRect:r] addClip];
+        [raw drawInRect:r];
+    }];
+}
+
 - (void)loadRemoteLogo {
-    NSString *cachePath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"phl_official_logo.png"];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:cachePath]) {
-        UIImage *cached = [UIImage imageWithContentsOfFile:cachePath];
-        if (cached && self->_floatBtn) {
-            [self applyLogoImageToButton:cached];
-            return;
-        }
-    }
-    NSString *rawLogo = PHL_DecryptString(kEnc_GITHUB_RAW_LOGO, kLen_GITHUB_RAW_LOGO);
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:rawLogo]
-                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                   timeoutInterval:6.0];
-    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
-    [[_sharedNetworkSession ?: [NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        if (!e && d && d.length > 0) {
-            UIImage *img = [UIImage imageWithData:d];
-            if (img) {
-                [d writeToFile:cachePath atomically:YES];
+    CGFloat screenScale = MIN((CGFloat)3.0, MAX((CGFloat)1.0, [UIScreen mainScreen].scale));
+    NSString *smallCachePath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"phl_official_logo_40_v2.png"];
+    dispatch_async(_diskIOQueue ?: dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSData *cachedData = [NSData dataWithContentsOfFile:smallCachePath];
+        if (cachedData) {
+            UIImage *cachedImg = [UIImage imageWithData:cachedData scale:screenScale];
+            if (cachedImg) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [self applyLogoImageToButton:img];
+                    [self applyLogoImageToButton:cachedImg];
                 });
+                return;
             }
         }
-    }] resume];
+        NSString *rawLogo = KSTR(GITHUB_RAW_LOGO);
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:rawLogo]
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:6.0];
+        [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+        [[[self sharedNetSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            if (!e && d && d.length > 0) {
+                dispatch_async(self->_diskIOQueue ?: dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    UIImage *smallImg = [self downsampleRoundedLogoData:d scale:screenScale];
+                    if (smallImg) {
+                        NSData *png = UIImagePNGRepresentation(smallImg);
+                        if (png) [png writeToFile:smallCachePath atomically:YES];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self applyLogoImageToButton:smallImg];
+                        });
+                    }
+                });
+            }
+        }] resume];
+    });
 }
 
 - (void)applyLogoImageToButton:(UIImage *)img {
@@ -1305,7 +1453,8 @@ static inline NSString *GetAudioBridgeJS(void) {
     _floatBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
     _floatBtn.imageEdgeInsets = UIEdgeInsetsMake(4, 4, 4, 4);
     _floatBtn.layer.cornerRadius = 24.0f;
-    _floatBtn.clipsToBounds = YES;
+    // Ảnh đã cắt tròn 40x40 lọt trong 48x48 -> bỏ clipsToBounds = YES để tắt CoreAnimation offscreen pass khi pulse!
+    _floatBtn.clipsToBounds = NO;
     if (_pendingNeonColor) {
         _floatBtn.layer.borderColor = _pendingNeonColor.CGColor;
     }
@@ -1465,7 +1614,7 @@ static inline NSString *GetAudioBridgeJS(void) {
             self->_floatBtn = [UIButton buttonWithType:UIButtonTypeCustom];
             self->_floatBtn.frame = CGRectMake(16, 118, 48, 48);
             self->_floatBtn.layer.cornerRadius = 24;
-            self->_floatBtn.clipsToBounds = YES;
+            self->_floatBtn.clipsToBounds = NO; // Toi uu CoreAnimation offscreen rendering
             self->_floatBtn.layer.borderWidth = 2.2;
             UIColor *initNeon = self->_pendingNeonColor ?: [UIColor colorWithRed:1.0 green:0.52 blue:0.75 alpha:1.0];
             self->_floatBtn.layer.borderColor = initNeon.CGColor;
@@ -1578,6 +1727,7 @@ static inline NSString *GetAudioBridgeJS(void) {
             self->_volSlider.maximumTrackTintColor = [UIColor colorWithRed:0.95 green:0.35 blue:0.75 alpha:0.35];
             self->_volSlider.thumbTintColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.35 alpha:1.0];
             [self->_volSlider addTarget:self action:@selector(volumeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+            [self->_volSlider addTarget:self action:@selector(volumeSliderEnded:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
             [self->_menuBox addSubview:self->_volSlider];
 
             self->_btnVolUp = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1660,26 +1810,7 @@ static inline NSString *GetAudioBridgeJS(void) {
             self->_btnSearch.layer.cornerRadius = 6;
             [self->_webBox addSubview:self->_btnSearch];
 
-            WKWebViewConfiguration *wcfg = [[WKWebViewConfiguration alloc] init];
-            wcfg.allowsInlineMediaPlayback = YES;
-            WKUserContentController *ucc = wcfg.userContentController;
-
-            PHLWeakScriptMessageProxy *proxy = [[PHLWeakScriptMessageProxy alloc] initWithDelegate:(id<WKScriptMessageHandler>)self];
-            [ucc addScriptMessageHandler:proxy name:KSTR(PHLWEBMEDIAPLAYING)];
-            // FIX v2.2: Thêm handler phlWebMediaPaused để biết YouTube đã dừng hết
-            [ucc addScriptMessageHandler:proxy name:KSTR(PHLWEBMEDIAPAUSED)];
-
-            WKUserScript *cleanScr = [[WKUserScript alloc] initWithSource:GetNuclearCleanAndAdBlockJS() injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
-            [ucc addUserScript:cleanScr];
-
-            NSString *bridgeSrc = [NSString stringWithFormat:@"%@;window.__phlAudioBridge.setGain(%.3f);", GetAudioBridgeJS(), self->_gain];
-            WKUserScript *bScr = [[WKUserScript alloc] initWithSource:bridgeSrc injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
-            [ucc addUserScript:bScr];
-
-            self->_web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:wcfg];
-            self->_web.navigationDelegate = self;
-            self->_web.scrollView.bounces = YES;
-            [self->_webBox addSubview:self->_web];
+            // OPTIMIZED: Lazy load WKWebView (chi tao WebContent process khi user mo YouTube lan dau)
 
             self->_adminBtn = [self makeUtilityButtonWithTitle:@"💬 LIÊN HỆ TELEGRAM ADMIN"
                                                          fontSize:9.5
@@ -1725,7 +1856,7 @@ static inline NSString *GetAudioBridgeJS(void) {
             });
 
             [self layoutMenuSubviewsWithWidth:mW height:mH expanded:NO];
-            [self applyIndependentGain:self->_gain];
+            [self applyIndependentGain:self->_gain persist:NO];
             [kw addSubview:self->_menuBox];
         } else if (self->_menuBox.superview != kw) {
             [kw addSubview:self->_menuBox];
@@ -1734,18 +1865,40 @@ static inline NSString *GetAudioBridgeJS(void) {
         [self fetchRemotePlaylist];
         [self fetchRemoteAdminConfig];
         [self syncPlayPauseButton];
-        // KHÔNG startPlaybackWatchdog tại đây - chỉ bật khi playSongAtIndex() được gọi
 
-        // ĐỒNG BỘ THÔNG MINH: CHỐNG CHẠM HẠN MỨC GITHUB VÀ TIẾT KIỆM PIN TỐI ĐA
+        // ĐỒNG BỘ THÔNG MINH: 180s + tolerance 30s (tiet kiem 7x network wake so voi 25s)
         if (!self->_autoSyncTimer) {
-            self->_autoSyncTimer = [NSTimer scheduledTimerWithTimeInterval:180.0
-                                                        target:self
-                                                      selector:@selector(fetchRemoteAdminConfig)
-                                                      userInfo:nil
-                                                       repeats:YES];
-            self->_autoSyncTimer.tolerance = 30.0; // Giảm 7x số lần wake CPU
+            self->_autoSyncTimer = [NSTimer scheduledTimerWithTimeInterval:180.0 target:self selector:@selector(fetchRemoteAdminConfig) userInfo:nil repeats:YES];
+            self->_autoSyncTimer.tolerance = 30.0;
         }
     });
+}
+
+- (void)setupWebViewIfNeeded {
+    if (_web || !_webBox) return;
+    WKWebViewConfiguration *wcfg = [[WKWebViewConfiguration alloc] init];
+    wcfg.allowsInlineMediaPlayback = YES;
+    WKUserContentController *ucc = wcfg.userContentController;
+
+    PHLWeakScriptMessageProxy *proxy = [[PHLWeakScriptMessageProxy alloc] initWithDelegate:(id<WKScriptMessageHandler>)self];
+    [ucc addScriptMessageHandler:proxy name:KSTR(PHLWEBMEDIAPLAYING)];
+    [ucc addScriptMessageHandler:proxy name:KSTR(PHLWEBMEDIAPAUSED)];
+
+    WKUserScript *cleanScr = [[WKUserScript alloc] initWithSource:GetNuclearCleanAndAdBlockJS() injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
+    [ucc addUserScript:cleanScr];
+
+    NSString *bridgeSrc = [NSString stringWithFormat:@"%@;window.__phlAudioBridge.setGain(%.3f);", GetAudioBridgeJS(), _gain];
+    WKUserScript *bScr = [[WKUserScript alloc] initWithSource:bridgeSrc injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO];
+    [ucc addUserScript:bScr];
+
+    CGFloat pW = _webBox.bounds.size.width;
+    CGFloat pH = _webBox.bounds.size.height;
+    CGFloat wt = 53.0f;
+    CGRect wf = (pW > 1.0f && pH > wt) ? CGRectMake(0.0f, wt, pW, MAX(80.0f, pH - wt)) : CGRectZero;
+    _web = [[WKWebView alloc] initWithFrame:wf configuration:wcfg];
+    _web.navigationDelegate = self;
+    _web.scrollView.bounces = YES;
+    [_webBox addSubview:_web];
 }
 
 #pragma mark - BỘ ĐỒNG BỘ ZERO-LATENCY (CÔNG NGHỆ DIRECT GIT PROTOCOL • KHÔNG HẠN MỨC RATE LIMIT)
@@ -1755,7 +1908,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     _isSyncingConfig = YES;
 
     // TẦNG 1: DÙNG GIT WIRE PROTOCOL LẤY COMMIT SHA TRỰC TIẾP
-    NSString *refsUrlStr = PHL_DecryptString(kEnc_GIT_INFO_REFS, kLen_GIT_INFO_REFS);
+    NSString *refsUrlStr = KSTR(GIT_INFO_REFS);
     NSURL *refsUrl = [NSURL URLWithString:refsUrlStr];
     if (!refsUrl) {
         _isSyncingConfig = NO;
@@ -1767,7 +1920,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
     [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
 
-    [[_sharedNetworkSession ?: [NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self sharedNetSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (!e && d && hr.statusCode == 200) {
             NSString *rawText = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
@@ -1777,20 +1930,14 @@ static inline NSString *GetAudioBridgeJS(void) {
                     NSString *sha = [rawText substringWithRange:NSMakeRange(headRange.location - 40, 40)];
                     NSCharacterSet *hexChars = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"];
                     if (sha.length == 40 && [sha rangeOfCharacterFromSet:[hexChars invertedSet]].location == NSNotFound) {
-                        // NẾU COMMIT SHA KHÔNG ĐỔI -> DỮ LIỆU ĐANG MỚI NHẤT, KHÔNG CẦN TẢI LẠI
+                        // OPTIMIZED: SHA khong doi -> KHONG dispatch main thread, KHONG apply/ghi dia lai
                         if (self->_lastKnownCommitSHA && [sha isEqualToString:self->_lastKnownCommitSHA]) {
                             self->_isSyncingConfig = NO;
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                [self ensureFloatingButtonPulseAnimation];
-                                if (self->_cachedAdminConfig) {
-                                    [self applyRemoteAdminConfig:self->_cachedAdminConfig];
-                                }
-                            });
                             return;
                         }
 
                         // COMMIT MỚI CỦA ADMIN: TẢI TRỰC TIẾP THEO SHA (BỎ QUA 100% CACHE 5 PHÚT FASTLY CDN)
-                        NSString *rawBase = PHL_DecryptString(kEnc_GITHUB_RAW_BASE, kLen_GITHUB_RAW_BASE);
+                        NSString *rawBase = KSTR(GITHUB_RAW_BASE);
                         NSString *shaCfgUrl = [NSString stringWithFormat:@"%@%@/config.json", rawBase, sha];
                         [self downloadConfigFromURL:[NSURL URLWithString:shaCfgUrl] commitSHA:sha];
                         return;
@@ -1813,7 +1960,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
     [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
 
-    [[_sharedNetworkSession ?: [NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self sharedNetSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         self->_isSyncingConfig = NO;
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (!e && d && hr.statusCode == 200) {
@@ -1835,7 +1982,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)fallbackFetchApiConfig {
-    NSString *apiUrlStr = PHL_DecryptString(kEnc_GITHUB_API_CFG, kLen_GITHUB_API_CFG);
+    NSString *apiUrlStr = KSTR(GITHUB_API_CFG);
     NSURL *apiUrl = [NSURL URLWithString:apiUrlStr];
     if (!apiUrl) {
         _isSyncingConfig = NO;
@@ -1850,7 +1997,7 @@ static inline NSString *GetAudioBridgeJS(void) {
         [req setValue:_lastConfigETag forHTTPHeaderField:@"If-None-Match"];
     }
 
-    [[_sharedNetworkSession ?: [NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self sharedNetSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (hr && hr.statusCode == 304) {
             self->_isSyncingConfig = NO;
@@ -1888,7 +2035,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)fallbackFetchDirectRawConfig {
-    NSString *rawUrlStr = PHL_DecryptString(kEnc_GITHUB_RAW_CFG, kLen_GITHUB_RAW_CFG);
+    NSString *rawUrlStr = KSTR(GITHUB_RAW_CFG);
     NSURL *rawUrl = [NSURL URLWithString:rawUrlStr];
     if (!rawUrl) {
         _isSyncingConfig = NO;
@@ -1898,7 +2045,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
     [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
 
-    [[_sharedNetworkSession ?: [NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self sharedNetSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         self->_isSyncingConfig = NO;
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (!e && d && hr && hr.statusCode == 200) {
@@ -1917,11 +2064,6 @@ static inline NSString *GetAudioBridgeJS(void) {
     // CHẶN HOÀN TOÀN CÁC GÓI TIN LỖI 403 HOẶC ĐỊNH DẠNG KHÔNG CHUẨN
     if (![dict isKindOfClass:[NSDictionary class]]) return;
     if (!dict[KSTR(SYSTEM_CONTROL)] && !dict[KSTR(YOUTUBE_MODULE)]) return;
-    // OPTIMIZED: Hash guard – skip apply nếu config giống hệt lần trước
-    static NSUInteger _lastConfigHash = 0;
-    NSUInteger newHash = [dict hash];
-    if (newHash != 0 && newHash == _lastConfigHash) return;
-    _lastConfigHash = newHash;
 
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1930,15 +2072,23 @@ static inline NSString *GetAudioBridgeJS(void) {
         return;
     }
 
-    // LƯU CẤU HÌNH HỢP LỆ VÀO BỘ NHỚ CỤC BỘ ĐỂ CHỐNG LỖI MỞ LẠI KHI KHỞI ĐỘNG
-    _cachedAdminConfig = dict;
-    [[NSUserDefaults standardUserDefaults] setObject:dict forKey:KSTR(PHL_CACHEDCONFIGJSON)];
-    // KHÔNG gọi synchronize() trên main thread - iOS tự flush NSUserDefaults định kỳ
+    // So sanh noi dung that su (KHONG dung [dict hash] vi NSDictionary hash chi tra ve count!)
+    BOOL configChanged = (!_cachedAdminConfig || ![_cachedAdminConfig isEqualToDictionary:dict]);
+    if (!configChanged && _hasAppliedConfigToUI) {
+        return;
+    }
 
-    NSString *backupPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"phl_admin_config_backup.json"];
-    NSData *backupData = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
-    if (backupData) {
-        [backupData writeToFile:backupPath atomically:YES];
+    if (configChanged) {
+        _cachedAdminConfig = dict;
+        NSDictionary *dictCopy = [dict copy];
+        dispatch_async(_diskIOQueue ?: dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            [[NSUserDefaults standardUserDefaults] setObject:dictCopy forKey:KSTR(PHL_CACHEDCONFIGJSON)];
+            NSString *backupPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"phl_admin_config_backup.json"];
+            NSData *backupData = [NSJSONSerialization dataWithJSONObject:dictCopy options:0 error:nil];
+            if (backupData) {
+                [backupData writeToFile:backupPath atomically:YES];
+            }
+        });
     }
 
     // 1. MASTER KILL-SWITCH
@@ -2069,6 +2219,10 @@ static inline NSString *GetAudioBridgeJS(void) {
     } else {
         _cachedAnnouncement = nil;
     }
+
+    if (_menuBox) {
+        _hasAppliedConfigToUI = YES;
+    }
 }
 
 - (void)showAnnouncementPopup {
@@ -2138,6 +2292,10 @@ static inline NSString *GetAudioBridgeJS(void) {
     featuredItem[@"raw_title"] = vTitle ?: clean;
     featuredItem[KSTR(URL)] = vUrl;
     featuredItem[KSTR(IS_HOT)] = @(YES);
+    featuredItem[@"clean_title"] = clean;
+    featuredItem[@"clean_is_hot"] = @(YES);
+    UIFont *cellFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    featuredItem[@"clean_width"] = @(ceilf((float)[clean sizeWithAttributes:@{NSFontAttributeName: cellFont}].width));
 
     if (existingIdx == 0) {
         _playlist[0] = featuredItem;
@@ -2150,11 +2308,10 @@ static inline NSString *GetAudioBridgeJS(void) {
         [_playlist insertObject:featuredItem atIndex:0];
     }
 
-    // OPTIMIZED: reloadSections nhẹ hơn reloadData toàn bộ
-    if (_table && !_table.hidden) {
-        [_table reloadSections:[NSIndexSet indexSetWithIndex:0]
-              withRowAnimation:UITableViewRowAnimationNone];
+    if (_table) {
+        [_table reloadData];
     }
+    _lastPlayedIdx = _idx;
 
     // TỰ ĐỘNG PHÁT NHẠC VIP KHI VÀO ỨNG DỤNG NẾU ENABLED = TRUE
     if ([_featuredVipSong[KSTR(ENABLED)] boolValue]) {
@@ -2176,13 +2333,11 @@ static inline NSString *GetAudioBridgeJS(void) {
         // FIX v2.2: YouTube bắt đầu phát → dừng GitHub AVPlayer, đánh dấu _pausedByYouTube
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_player && self->_player.rate > 0.01f) {
-                // GitHub đang phát → phải dừng lại, lưu dấu để auto-resume khi tắt YT
                 [self->_player pause];
+                [self stopPlaybackWatchdog];
                 self->_pausedByYouTube = YES;
                 [self syncPlayPauseButton];
             }
-            // Nếu GitHub đã dừng sẵn rồi thì không set _pausedByYouTube
-            // (tránh auto-resume khi user chủ động dừng GitHub trước)
         });
     } else if ([msg.name isEqualToString:KSTR(PHLWEBMEDIAPAUSED)]) {
         // FIX v2.2: Tất cả media YouTube đã dừng → tự động resume GitHub nếu YT là nguyên nhân dừng
@@ -2191,6 +2346,7 @@ static inline NSString *GetAudioBridgeJS(void) {
                 self->_pausedByYouTube = NO;
                 [self configureAudioSession];
                 [self->_player play];
+                [self startPlaybackWatchdog];
                 [self syncPlayPauseButton];
             }
         });
@@ -2199,7 +2355,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     [self cleanYouTubePageInWebView];
-    [self applyIndependentGain:_gain];
+    [self applyIndependentGain:_gain persist:NO];
 }
 
 - (void)toggleEmbeddedBrowser {
@@ -2209,16 +2365,21 @@ static inline NSString *GetAudioBridgeJS(void) {
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"Đã hiểu" style:UIAlertActionStyleCancel handler:nil]];
         UIWindow *w = [self resolveActiveWindow];
-        [w.rootViewController presentViewController:alert animated:YES completion:nil];
+        UIViewController *vc = w.rootViewController;
+        while (vc.presentedViewController) { vc = vc.presentedViewController; }
+        if (vc) [vc presentViewController:alert animated:YES completion:nil];
         return;
     }
 
     _webOpen = !_webOpen;
-    [self syncBrowserVisibilityAnimated:YES];
-    if (_webOpen && !_webLoaded) {
+    BOOL shouldLoadInitialURL = (_webOpen && !_webLoaded);
+    if (shouldLoadInitialURL) {
         _webLoaded = YES;
-        // LAZY: Khởi tạo WKWebView chỉ khi người dùng mở tab YouTube lần đầu
+        // LAZY: Khoi tao WKWebView truoc khi layout mo rong
         [self setupWebViewIfNeeded];
+    }
+    [self syncBrowserVisibilityAnimated:YES];
+    if (shouldLoadInitialURL) {
         [self loadYouTubeURLString:_youtubeHomeURL];
     } else if (_webOpen) {
         [self cleanYouTubePageInWebView];
@@ -2236,11 +2397,11 @@ static inline NSString *GetAudioBridgeJS(void) {
     // FIX v2.2: Khi đóng YouTube → tự động resume GitHub nhạc nếu YouTube là lý do dừng
     if (_pausedByYouTube && _player && _playerItem) {
         _pausedByYouTube = NO;
-        // Delay nhỏ để animation đóng YouTube hoàn tất trước khi phát lại
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (self->_player && self->_playerItem && self->_player.rate < 0.01f) {
                 [self configureAudioSession];
                 [self->_player play];
+                [self startPlaybackWatchdog];
                 [self syncPlayPauseButton];
             }
         });
@@ -2276,11 +2437,13 @@ static inline NSString *GetAudioBridgeJS(void) {
 - (void)webGoBack { if (_web && _web.canGoBack) [_web goBack]; }
 - (void)webGoForward { if (_web && _web.canGoForward) [_web goForward]; }
 - (void)webGoHome {
+    [self setupWebViewIfNeeded];
     _webLoaded = YES;
     [self loadYouTubeURLString:_youtubeHomeURL];
 }
 
 - (void)triggerYouTubeSearch {
+    [self setupWebViewIfNeeded];
     [_searchBar resignFirstResponder];
     NSString *raw = _searchBar.text;
     if (!raw || raw.length == 0) {
@@ -2400,6 +2563,10 @@ static inline NSString *GetAudioBridgeJS(void) {
             pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             pulse.removedOnCompletion = NO;
             pulse.fillMode = kCAFillModeForwards;
+            if (@available(iOS 15.0, *)) {
+                // Cap frame rate animation tho nut xuong 24fps (mat thay muot nhu cu, tiet kiem 75% compositor GPU o man 120Hz!)
+                pulse.preferredFrameRateRange = CAFrameRateRangeMake(20.0f, 30.0f, 24.0f);
+            }
             [_floatBtn.layer addAnimation:pulse forKey:KSTR(PHL_PULSE_ANIM)];
         }
     } else {
@@ -2410,15 +2577,10 @@ static inline NSString *GetAudioBridgeJS(void) {
 - (void)handleAppDidBecomeActive:(NSNotification *)note {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self ensureFloatingButtonPulseAnimation];
-        // KHÔNG apply cached config ở đây: fetchRemoteAdminConfig sẽ tự apply khi SHA thay đổi
         [self fetchRemoteAdminConfig];
-        // Timer 180s thay vì 30s → giảm 6x số lần wake CPU (tolerance=30s để OS coalesce)
+        // Nhip tim dong bo 180s + tolerance 30s (giam 6x so lan wake CPU)
         if (!self->_autoSyncTimer) {
-            self->_autoSyncTimer = [NSTimer scheduledTimerWithTimeInterval:180.0
-                                                                    target:self
-                                                                  selector:@selector(fetchRemoteAdminConfig)
-                                                                  userInfo:nil
-                                                                   repeats:YES];
+            self->_autoSyncTimer = [NSTimer scheduledTimerWithTimeInterval:180.0 target:self selector:@selector(fetchRemoteAdminConfig) userInfo:nil repeats:YES];
             self->_autoSyncTimer.tolerance = 30.0;
         }
     });
@@ -2427,7 +2589,6 @@ static inline NSString *GetAudioBridgeJS(void) {
 - (void)handleAppWillEnterForeground:(NSNotification *)note {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self ensureFloatingButtonPulseAnimation];
-        // KHÔNG apply config ở đây: sẽ apply qua handleAppDidBecomeActive → fetchRemoteAdminConfig
     });
 }
 
@@ -2442,22 +2603,21 @@ static inline NSString *GetAudioBridgeJS(void) {
 - (void)fetchRemotePlaylist {
     NSURL *u = nil;
     if (_lastKnownCommitSHA && _lastKnownCommitSHA.length == 40) {
-        NSString *rawBase = PHL_DecryptString(kEnc_GITHUB_RAW_BASE, kLen_GITHUB_RAW_BASE);
+        NSString *rawBase = KSTR(GITHUB_RAW_BASE);
         u = [NSURL URLWithString:[NSString stringWithFormat:@"%@%@/playlist.json", rawBase, _lastKnownCommitSHA]];
     }
     if (!u) {
-        u = [NSURL URLWithString:PHL_DecryptString(kEnc_GITHUB_RAW_PLAYLIST, kLen_GITHUB_RAW_PLAYLIST)];
+        u = [NSURL URLWithString:KSTR(GITHUB_RAW_PLAYLIST)];
     }
     if (!u) return;
 
-    // Dùng shared session thay vì tạo session mới mỗi lần fetch
-    NSURLSessionDataTask *t = [_sharedNetworkSession dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    NSURLSessionDataTask *t = [[self sharedNetSession] dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (e || !d || hr.statusCode != 200) {
             // NẾU URL THEO SHA THẤT BẠI -> DỰ PHÒNG THEO RAW MAIN
             if (self->_lastKnownCommitSHA) {
-                NSURL *fallbackU = [NSURL URLWithString:PHL_DecryptString(kEnc_GITHUB_RAW_PLAYLIST, kLen_GITHUB_RAW_PLAYLIST)];
-                [[_sharedNetworkSession ?: [NSURLSession sharedSession] dataTaskWithURL:fallbackU completionHandler:^(NSData *fd, NSURLResponse *fr, NSError *fe) {
+                NSURL *fallbackU = [NSURL URLWithString:KSTR(GITHUB_RAW_PLAYLIST)];
+                [[[self sharedNetSession] dataTaskWithURL:fallbackU completionHandler:^(NSData *fd, NSURLResponse *fr, NSError *fe) {
                     if (!fe && fd && ((NSHTTPURLResponse *)fr).statusCode == 200) {
                         [self parseAndApplyPlaylistData:fd];
                     }
@@ -2471,6 +2631,11 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)parseAndApplyPlaylistData:(NSData *)data {
+    if (!data || data.length == 0) return;
+    @synchronized(self) {
+        if (_lastPlaylistData && [data isEqualToData:_lastPlaylistData]) return;
+    }
+
     NSError *je = nil;
     NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:&je];
     if (je || ![dict isKindOfClass:[NSDictionary class]]) return;
@@ -2478,7 +2643,10 @@ static inline NSString *GetAudioBridgeJS(void) {
     NSArray *songs = dict[KSTR(SONGS)] ?: dict[KSTR(PLAYLIST)];
     if (![songs isKindOfClass:[NSArray class]] || songs.count == 0) return;
 
-    // LƯU CACHE PLAYLIST VÀO BỘ NHỚ CỤC BỘ
+    @synchronized(self) {
+        if (_lastPlaylistData && [data isEqualToData:_lastPlaylistData]) return;
+        _lastPlaylistData = data;
+    }
     [[NSUserDefaults standardUserDefaults] setObject:songs forKey:KSTR(PHL_CACHEDPLAYLIST)];
 
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2487,9 +2655,7 @@ static inline NSString *GetAudioBridgeJS(void) {
             : nil;
 
         [self->_playlist removeAllObjects];
-        // Pre-clean titles & hot badges một lần duy nhất thay vì xử lý mỗi cell render
-        NSArray *cleanedSongs = [self precleanPlaylistSongs:songs];
-        [self->_playlist addObjectsFromArray:cleanedSongs];
+        [self->_playlist addObjectsFromArray:[self precleanPlaylistSongs:songs]];
         [self injectFeaturedSongIntoPlaylist];
         self->_statusMsg = nil;
 
@@ -2504,23 +2670,20 @@ static inline NSString *GetAudioBridgeJS(void) {
         }
 
         [self updateTitleLabelForCurrentSong];
-        // OPTIMIZED: Dùng reloadSections thay reloadData để CA chỉ commit 1 lần
         if (self->_table) {
-            [self->_table reloadSections:[NSIndexSet indexSetWithIndex:0]
-                        withRowAnimation:UITableViewRowAnimationNone];
+            [self->_table reloadData];
         }
-        self->_lastPlayedIdx = self->_idx; // Sync diff-reload tracker
+        self->_lastPlayedIdx = self->_idx;
     });
 }
 
 - (void)updateTitleLabelForCurrentSong {
     if (_idx < 0 || _idx >= (NSInteger)_playlist.count || !_titleLbl) return;
     NSDictionary *song = _playlist[_idx];
-    NSString *rawTitle = song[KSTR(TITLE)] ?: @"Đang phát";
     BOOL isHot = [song[KSTR(IS_HOT)] boolValue];
-    // Ưu tiên dùng dữ liệu đã pre-clean, tránh tính lại mỗi lần update
     NSString *clean = song[@"clean_title"];
     if (!clean) {
+        NSString *rawTitle = song[KSTR(TITLE)] ?: @"Đang phát";
         BOOL detectedHot = NO;
         clean = [self cleanTitleForSong:rawTitle isHot:&detectedHot];
         if (detectedHot) isHot = YES;
@@ -2559,8 +2722,6 @@ static inline NSString *GetAudioBridgeJS(void) {
     if (!u) return;
 
     [self pauseWebMediaIfPlaying];
-    // Reset guard để audio session được cấu hình lại cho track mới
-    _audioSessionConfigured = NO;
     [self configureAudioSession];
     // FIX v2.2: Người dùng chủ động bật nhạc GitHub → xóa flag pausedByYouTube
     _pausedByYouTube = NO;
@@ -2595,7 +2756,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     }
     _player.actionAtItemEnd = AVPlayerActionAtItemEndNone;
 
-    [self applyIndependentGain:_gain];
+    [self applyIndependentGain:_gain persist:NO];
 
     if (@available(iOS 10.0, *)) {
         [_player playImmediatelyAtRate:1.0f];
@@ -2607,19 +2768,8 @@ static inline NSString *GetAudioBridgeJS(void) {
     [self updateTitleLabelForCurrentSong];
 
     [self syncPlayPauseButton];
-    // OPTIMIZED: Chỉ reload 2 cell thay vì toàn bộ bảng
-    if (_table && _playlist.count > 0) {
-        NSMutableArray *paths = [NSMutableArray array];
-        if (index >= 0 && index < (NSInteger)_playlist.count)
-            [paths addObject:[NSIndexPath indexPathForRow:index inSection:0]];
-        if (_lastPlayedIdx >= 0 && _lastPlayedIdx < (NSInteger)_playlist.count && _lastPlayedIdx != index)
-            [paths addObject:[NSIndexPath indexPathForRow:_lastPlayedIdx inSection:0]];
-        if (paths.count > 0)
-            [_table reloadRowsAtIndexPaths:paths withRowAnimation:UITableViewRowAnimationNone];
-        else
-            [_table reloadData];
-        _lastPlayedIdx = index;
-    }
+    [self updateTableRowsForTransitionFrom:_lastPlayedIdx to:index];
+    _lastPlayedIdx = index;
 
     // TỰ ĐỘNG CUỘN ĐẾN BÀI HÁT ĐANG PHÁT TRONG DANH SÁCH
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2641,19 +2791,37 @@ static inline NSString *GetAudioBridgeJS(void) {
         return;
     }
     if (_player.rate > 0.01f) {
-        // User chủ động DỪNG GitHub → xóa flag để không auto-resume
+        // User chủ động DỪNG GitHub → xóa flag + dừng watchdog
         _pausedByYouTube = NO;
         [_player pause];
+        [self stopPlaybackWatchdog];
     } else {
-        // User chủ động PHÁT GitHub → dừng YouTube, xóa flag
+        // User chủ động PHÁT GitHub → dừng YouTube, xóa flag, bật lại watchdog
         _pausedByYouTube = NO;
         [self pauseWebMediaIfPlaying];
         [self configureAudioSession];
         [_player play];
-        // Khởi động lại watchdog khi resume phát
         [self startPlaybackWatchdog];
     }
     [self syncPlayPauseButton];
+}
+
+- (void)updateTableRowsForTransitionFrom:(NSInteger)oldIdx to:(NSInteger)newIdx {
+    if (!_table || _playlist.count == 0) return;
+    if ([_table numberOfSections] == 0 || [_table numberOfRowsInSection:0] != (NSInteger)_playlist.count) {
+        [_table reloadData];
+        return;
+    }
+    NSMutableArray<NSIndexPath *> *paths = [NSMutableArray arrayWithCapacity:2];
+    if (newIdx >= 0 && newIdx < (NSInteger)_playlist.count) {
+        [paths addObject:[NSIndexPath indexPathForRow:newIdx inSection:0]];
+    }
+    if (oldIdx >= 0 && oldIdx < (NSInteger)_playlist.count && oldIdx != newIdx) {
+        [paths addObject:[NSIndexPath indexPathForRow:oldIdx inSection:0]];
+    }
+    if (paths.count > 0) {
+        [_table reloadRowsAtIndexPaths:paths withRowAnimation:UITableViewRowAnimationNone];
+    }
 }
 
 - (void)syncPlayPauseButton {
@@ -2678,12 +2846,10 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)volumeSliderChanged:(UISlider *)s {
-    // persist:NO → chỉ áp gain tức thì, KHÔNG ghi NSUserDefaults mỗi frame kéo
     [self applyIndependentGain:s.value persist:NO];
 }
 
 - (void)volumeSliderEnded:(UISlider *)s {
-    // Chỉ persist khi người dùng thả ngón tay ra
     [self applyIndependentGain:s.value persist:YES];
 }
 
@@ -2760,16 +2926,23 @@ static inline NSString *GetAudioBridgeJS(void) {
     }
 
     NSDictionary *song = _playlist[ip.row];
-    NSString *rawTitle = song[KSTR(TITLE)] ?: @"Bài hát chưa đặt tên";
     BOOL isHot = [song[KSTR(IS_HOT)] boolValue];
-    // Dùng dữ liệu đã pre-clean (tính sẵn từ precleanPlaylistSongs:) thay vì tính lại mỗi cell
     NSString *cleanTitle = song[@"clean_title"];
-    if (!cleanTitle) {
+    CGFloat textWidth = 0.0f;
+    if (cleanTitle) {
+        isHot = isHot || [song[@"clean_is_hot"] boolValue];
+        if (isHot) {
+            NSNumber *wNum = song[@"clean_width"];
+            textWidth = wNum ? [wNum floatValue] : [cleanTitle sizeWithAttributes:@{NSFontAttributeName: c.textLabel.font}].width;
+        }
+    } else {
+        NSString *rawTitle = song[KSTR(TITLE)] ?: @"Bài hát chưa đặt tên";
         BOOL detectedHot = NO;
         cleanTitle = [self cleanTitleForSong:rawTitle isHot:&detectedHot];
         if (detectedHot) isHot = YES;
-    } else {
-        isHot = isHot || [song[@"clean_is_hot"] boolValue];
+        if (isHot) {
+            textWidth = [cleanTitle sizeWithAttributes:@{NSFontAttributeName: c.textLabel.font}].width;
+        }
     }
 
     BOOL isCur = (ip.row == _idx);
@@ -2780,11 +2953,14 @@ static inline NSString *GetAudioBridgeJS(void) {
     c.detailTextLabel.text = isCur ? @"🔊 Đang phát trực tiếp" : @"▶ Chạm để phát nhạc";
 
     if (isHot) {
+        // GIU NGUYEN 100% VI TRI GIAO DIEN GOC (ngay canh chu), nhung dung pre-computed width (0ms)!
         hotBadge.hidden = NO;
-        // OPTIMIZED: Đặt badge ở góc phải cố định, tránh sizeWithAttributes tốn kém
-        CGFloat badgeW = 28.0f, badgeH = 13.0f;
-        CGFloat badgeX = tv.bounds.size.width - badgeW - 10.0f;
-        hotBadge.frame = CGRectMake(badgeX, 7.0f, badgeW, badgeH);
+        CGFloat badgeW = 28.0f;
+        CGFloat badgeH = 13.0f;
+        CGFloat badgeX = 16.0f + textWidth + 6.0f;
+        CGFloat maxBadgeX = tv.bounds.size.width - badgeW - 8.0f;
+        if (badgeX > maxBadgeX) badgeX = maxBadgeX;
+        hotBadge.frame = CGRectMake(badgeX, 6.0f, badgeW, badgeH);
     } else {
         hotBadge.hidden = YES;
     }
