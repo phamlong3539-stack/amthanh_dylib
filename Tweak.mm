@@ -389,57 +389,6 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     return self;
 }
 
-- (NSURLSession *)networkSession {
-    if (!_networkSession) {
-        NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
-        configuration.timeoutIntervalForRequest = 7.0;
-        configuration.timeoutIntervalForResource = 30.0;
-        configuration.HTTPMaximumConnectionsPerHost = 2;
-        configuration.requestCachePolicy = NSURLRequestUseProtocolCachePolicy;
-        configuration.URLCache = [[NSURLCache alloc] initWithMemoryCapacity:4 * 1024 * 1024
-                                                              diskCapacity:32 * 1024 * 1024
-                                                                  diskPath:@"phl-network-cache"];
-        _networkSession = [NSURLSession sessionWithConfiguration:configuration delegate:nil delegateQueue:nil];
-    }
-    return _networkSession;
-}
-
-- (BOOL)beginAdminSync {
-    @synchronized(self) {
-        if (_isSyncingConfig) return NO;
-        _isSyncingConfig = YES;
-        return YES;
-    }
-}
-
-- (void)endAdminSync {
-    @synchronized(self) {
-        _isSyncingConfig = NO;
-    }
-}
-
-- (void)dealloc {
-    if (_pathMonitor) {
-        nw_path_monitor_cancel(_pathMonitor);
-        _pathMonitor = NULL;
-    }
-    [_networkSession invalidateAndCancel];
-}
-
-- (void)configureNetworkMonitor {
-    if (_pathMonitor) return;
-    _pathMonitor = nw_path_monitor_create();
-    nw_path_monitor_set_queue(_pathMonitor, _adminQueue);
-    __weak typeof(self) weakSelf = self;
-    nw_path_monitor_set_update_handler(_pathMonitor, ^(nw_path_t path) {
-        if (nw_path_get_status(path) == nw_path_status_satisfied) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf fetchRemoteAdminConfig];
-            });
-        }
-    });
-    nw_path_monitor_start(_pathMonitor);
-}
 - (void)userContentController:(WKUserContentController *)ucc didReceiveScriptMessage:(WKScriptMessage *)msg {
     [self.delegate userContentController:ucc didReceiveScriptMessage:msg];
 }
@@ -1024,6 +973,58 @@ static inline NSString *GetAudioBridgeJS(void) {
                                                    object:nil];
     }
     return self;
+}
+
+- (NSURLSession *)networkSession {
+    if (!_networkSession) {
+        NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
+        configuration.timeoutIntervalForRequest = 7.0;
+        configuration.timeoutIntervalForResource = 30.0;
+        configuration.HTTPMaximumConnectionsPerHost = 2;
+        configuration.requestCachePolicy = NSURLRequestUseProtocolCachePolicy;
+        configuration.URLCache = [[NSURLCache alloc] initWithMemoryCapacity:4 * 1024 * 1024
+                                                              diskCapacity:32 * 1024 * 1024
+                                                                  diskPath:@"phl-network-cache"];
+        _networkSession = [NSURLSession sessionWithConfiguration:configuration delegate:nil delegateQueue:nil];
+    }
+    return _networkSession;
+}
+
+- (BOOL)beginAdminSync {
+    @synchronized(self) {
+        if (_isSyncingConfig) return NO;
+        _isSyncingConfig = YES;
+        return YES;
+    }
+}
+
+- (void)endAdminSync {
+    @synchronized(self) {
+        _isSyncingConfig = NO;
+    }
+}
+
+- (void)dealloc {
+    if (_pathMonitor) {
+        nw_path_monitor_cancel(_pathMonitor);
+        _pathMonitor = NULL;
+    }
+    [_networkSession invalidateAndCancel];
+}
+
+- (void)configureNetworkMonitor {
+    if (_pathMonitor) return;
+    _pathMonitor = nw_path_monitor_create();
+    nw_path_monitor_set_queue(_pathMonitor, _adminQueue);
+    __weak typeof(self) weakSelf = self;
+    nw_path_monitor_set_update_handler(_pathMonitor, ^(nw_path_t path) {
+        if (nw_path_get_status(path) == nw_path_status_satisfied) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf fetchRemoteAdminConfig];
+            });
+        }
+    });
+    nw_path_monitor_start(_pathMonitor);
 }
 
 #pragma mark - XỬ LÝ CHUYỂN BÀI THÔNG MINH (BÀI HOT ĐẦU TIÊN • BỎ QUA ĐÃ PHÁT • CHỐNG IM LẶNG)
@@ -2908,8 +2909,5 @@ __attribute__((constructor)) static void LibraryEntryPoint(void) {
     PHL_StartSecurityWatchdog();
     dispatch_async(dispatch_get_main_queue(), ^{
         [[PHLProtectedAudioManager sharedInstance] initializeFramework];
-    });
-}
-
     });
 }
