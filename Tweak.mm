@@ -552,6 +552,271 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
 
 @end
 
+#pragma mark - Photobooth Frame Manager
+
+@interface PHLPhotoboothFrameManager : NSObject
+- (void)applyFrameConfig:(NSDictionary *)config
+           containerView:(UIView *)containerView
+           networkSession:(NSURLSession *)networkSession;
+- (void)updateOverlayFrameForContainer:(UIView *)containerView;
+@end
+
+@implementation PHLPhotoboothFrameManager {
+    UIImageView *_frameOverlayView;
+    UIView *__weak _containerView;
+    NSURLSession *_networkSession;
+    dispatch_queue_t _frameQueue;
+    NSString *_requestedVersion;
+    NSString *_loadedVersion;
+    UIEdgeInsets _edgeInsets;
+    NSInteger _retryAttempt;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _frameQueue = dispatch_queue_create("com.phamlong.photobooth-frame", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(_frameQueue, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        _edgeInsets = UIEdgeInsetsMake(-12.0f, -12.0f, -12.0f, -12.0f);
+    }
+    return self;
+}
+
+- (NSString *)framesCacheDirectory {
+    NSString *root = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *directory = [root stringByAppendingPathComponent:@"Frames"];
+    NSError *error = nil;
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:directory
+                                   withIntermediateDirectories:YES
+                                                    attributes:nil
+                                                         error:&error]) {
+        if (error) NSLog(@"PHL frame cache directory error: %@", error);
+    }
+    return directory;
+}
+
+- (NSString *)safeVersionForPath:(NSString *)version {
+    NSMutableString *safe = [version mutableCopy];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"];
+    for (NSInteger i = (NSInteger)safe.length - 1; i >= 0; i--) {
+        unichar c = [safe characterAtIndex:(NSUInteger)i];
+        if (![allowed characterIsMember:c]) {
+            [safe deleteCharactersInRange:NSMakeRange((NSUInteger)i, 1)];
+        }
+    }
+    if (safe.length == 0) {
+        safe = [NSMutableString stringWithFormat:@"frame_%lu", (unsigned long)version.hash];
+    }
+    return safe;
+}
+
+- (NSString *)cachePathForVersion:(NSString *)version {
+    NSString *safeVersion = [self safeVersionForPath:version];
+    return [[self framesCacheDirectory] stringByAppendingPathComponent:[safeVersion stringByAppendingPathExtension:@"png"]];
+}
+
+- (void)hideOverlayAnimated {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self hideOverlayAnimated];
+        });
+        return;
+    }
+    if (!_frameOverlayView) return;
+    [UIView animateWithDuration:0.12 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_frameOverlayView.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        self->_frameOverlayView.hidden = YES;
+    }];
+}
+
+- (void)showOverlayWithImage:(UIImage *)image version:(NSString *)version {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showOverlayWithImage:image version:version];
+        });
+        return;
+    }
+    if (!image || ![version isEqualToString:_requestedVersion]) return;
+
+    if (!_frameOverlayView) {
+        _frameOverlayView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _frameOverlayView.contentMode = UIViewContentModeScaleToFill;
+        _frameOverlayView.userInteractionEnabled = NO;
+        _frameOverlayView.opaque = NO;
+        _frameOverlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _frameOverlayView.layer.zPosition = 999.0f;
+        _frameOverlayView.alpha = 0.0;
+        _frameOverlayView.hidden = YES;
+        [_containerView addSubview:_frameOverlayView];
+    }
+
+    _loadedVersion = version;
+    [[NSUserDefaults standardUserDefaults] setObject:version forKey:@"PHL_LastFrameVersion"];
+    _frameOverlayView.image = image;
+    _frameOverlayView.hidden = NO;
+    [self updateOverlayFrameForContainer:_containerView];
+    [_containerView bringSubviewToFront:_frameOverlayView];
+    [UIView animateWithDuration:0.12 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self->_frameOverlayView.alpha = 1.0;
+    } completion:nil];
+}
+
+- (UIImage *)preparedImageFromData:(NSData *)data {
+    UIImage *image = [UIImage imageWithData:data];
+    if (!image) return nil;
+    if (@available(iOS 15.0, *)) {
+        UIImage *prepared = [image imageByPreparingForDisplay];
+        return prepared ?: image;
+    }
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = NO;
+    format.scale = image.scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:image.size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        [image drawInRect:CGRectMake(0.0f, 0.0f, image.size.width, image.size.height)];
+    }];
+}
+
+- (void)decodeFrameAtPath:(NSString *)path version:(NSString *)version {
+    dispatch_async(_frameQueue, ^{
+        NSError *readError = nil;
+        NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:&readError];
+        if (!data) {
+            NSLog(@"PHL frame cache read error: %@", readError);
+            return;
+        }
+        UIImage *image = [self preparedImageFromData:data];
+        if (!image) {
+            NSLog(@"PHL frame decode failed for version %@", version);
+            return;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showOverlayWithImage:image version:version];
+        });
+    });
+}
+
+- (void)downloadFrameFromURL:(NSURL *)url version:(NSString *)version {
+    if (!_networkSession || !url) {
+        [self hideOverlayAnimated];
+        return;
+    }
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                              cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                          timeoutInterval:7.0];
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [_networkSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        PHLPhotoboothFrameManager *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (![version isEqualToString:strongSelf->_requestedVersion]) return;
+        NSHTTPURLResponse *httpResponse = (NSHTTPURLResponse *)response;
+        if (error || !data || httpResponse.statusCode != 200) {
+            if (strongSelf->_retryAttempt < 3) {
+                NSInteger attempt = strongSelf->_retryAttempt++;
+                uint64_t delay = (uint64_t)(1ULL << attempt) * NSEC_PER_SEC;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), strongSelf->_frameQueue, ^{
+                    [strongSelf downloadFrameFromURL:url version:version];
+                });
+            } else {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [strongSelf hideOverlayAnimated];
+                });
+            }
+            return;
+        }
+
+        NSString *cachePath = [strongSelf cachePathForVersion:version];
+        NSError *writeError = nil;
+        if (![data writeToFile:cachePath options:NSDataWritingAtomic error:&writeError]) {
+            NSLog(@"PHL frame cache write error: %@", writeError);
+            return;
+        }
+        strongSelf->_retryAttempt = 0;
+        [strongSelf decodeFrameAtPath:cachePath version:version];
+    }];
+    [task resume];
+}
+
+- (void)applyFrameConfig:(NSDictionary *)config
+           containerView:(UIView *)containerView
+           networkSession:(NSURLSession *)networkSession {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyFrameConfig:config containerView:containerView networkSession:networkSession];
+        });
+        return;
+    }
+
+    if (![config isKindOfClass:[NSDictionary class]]) {
+        _requestedVersion = nil;
+        [self hideOverlayAnimated];
+        return;
+    }
+
+    _containerView = containerView;
+    _networkSession = networkSession;
+    if (!containerView) return;
+
+    BOOL enabled = [config[@"enabled"] isKindOfClass:[NSNumber class]] && [config[@"enabled"] boolValue];
+    if (!enabled) {
+        _requestedVersion = nil;
+        containerView.clipsToBounds = YES;
+        [self hideOverlayAnimated];
+        return;
+    }
+
+    NSString *version = [config[@"frame_version"] isKindOfClass:[NSString class]] ? config[@"frame_version"] : nil;
+    NSString *urlString = [config[@"frame_url"] isKindOfClass:[NSString class]] ? config[@"frame_url"] : nil;
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (version.length == 0 || !url || url.absoluteString.length == 0 || url.scheme.length == 0) {
+        _requestedVersion = nil;
+        [self hideOverlayAnimated];
+        return;
+    }
+
+    NSDictionary *insetValues = [config[@"edge_insets"] isKindOfClass:[NSDictionary class]] ? config[@"edge_insets"] : nil;
+    CGFloat top = [insetValues[@"top"] isKindOfClass:[NSNumber class]] ? [insetValues[@"top"] floatValue] : -12.0f;
+    CGFloat left = [insetValues[@"left"] isKindOfClass:[NSNumber class]] ? [insetValues[@"left"] floatValue] : -12.0f;
+    CGFloat bottom = [insetValues[@"bottom"] isKindOfClass:[NSNumber class]] ? [insetValues[@"bottom"] floatValue] : -12.0f;
+    CGFloat right = [insetValues[@"right"] isKindOfClass:[NSNumber class]] ? [insetValues[@"right"] floatValue] : -12.0f;
+    _edgeInsets = UIEdgeInsetsMake(top, left, bottom, right);
+    _requestedVersion = version;
+    containerView.clipsToBounds = NO;
+
+    if (_frameOverlayView && [_loadedVersion isEqualToString:version]) {
+        [self updateOverlayFrameForContainer:containerView];
+        _frameOverlayView.hidden = NO;
+        _frameOverlayView.alpha = 1.0;
+        return;
+    }
+
+    NSString *cachePath = [self cachePathForVersion:version];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:cachePath]) {
+        [self decodeFrameAtPath:cachePath version:version];
+        return;
+    }
+
+    _retryAttempt = 0;
+    [self downloadFrameFromURL:url version:version];
+}
+
+- (void)updateOverlayFrameForContainer:(UIView *)containerView {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateOverlayFrameForContainer:containerView];
+        });
+        return;
+    }
+    if (!containerView || !_frameOverlayView) return;
+    _frameOverlayView.frame = UIEdgeInsetsInsetRect(containerView.bounds, _edgeInsets);
+    _frameOverlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+}
+
+@end
+
 #pragma mark - PHLProtectedAudioManager Interface
 
 @interface PHLProtectedAudioManager : NSObject <UITableViewDelegate, UITableViewDataSource, UITextFieldDelegate, WKNavigationDelegate, WKScriptMessageHandler> {
@@ -645,6 +910,7 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
 
     // FIX v2.5: THEME & ANIMATION PERSISTENCE ACROSS RE-ENTRY
     NSDictionary *_cachedAdminConfig;
+    PHLPhotoboothFrameManager *_frameManager;
     UIColor *_pendingNeonColor;
     NSArray *_pendingGradientColors;
     BOOL _enablePulseGlow;
@@ -663,6 +929,7 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
 - (void)cacheRemoteSongAtURL:(NSURL *)url;
 - (NSURL *)cachedURLForSongURL:(NSString *)urlString;
 - (void)enforceMusicCacheLimit;
+- (void)applyPhotoboothFrameConfig:(NSDictionary *)dict;
 - (void)ensureFloatingButtonPulseAnimation;
 - (void)handleAppDidBecomeActive:(NSNotification *)note;
 - (void)handleAppWillEnterForeground:(NSNotification *)note;
@@ -889,6 +1156,7 @@ static inline NSString *GetAudioBridgeJS(void) {
         _hasAutoPlayedVip = NO;
         _hasShownLaunchAnnouncement = NO;
         _cachedAnnouncement = nil;
+        _frameManager = [[PHLPhotoboothFrameManager alloc] init];
         _statusMsg = @"Đang nạp dữ liệu Master VIP...";
         _idx = -1;
         _menuOpen = NO;
@@ -1332,6 +1600,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 
 - (void)layoutMenuSubviewsWithWidth:(CGFloat)mW height:(CGFloat)mH expanded:(BOOL)exp {
     _gradient.frame = CGRectMake(0, 0, mW, mH);
+    [_frameManager updateOverlayFrameForContainer:_menuBox];
     _dragHdr.frame = CGRectMake(0, 0, mW, 48);
 
     _headerTitleLbl.frame = CGRectMake(10, 4, mW - 48, 15);
@@ -1910,11 +2179,21 @@ static inline NSString *GetAudioBridgeJS(void) {
     }] resume];
 }
 
+- (void)applyPhotoboothFrameConfig:(NSDictionary *)dict {
+    if (![dict isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *frameConfig = [dict[@"frame_config"] isKindOfClass:[NSDictionary class]]
+        ? dict[@"frame_config"]
+        : @{@"enabled": @NO};
+    [_frameManager applyFrameConfig:frameConfig
+                      containerView:_menuBox
+                      networkSession:[self networkSession]];
+}
+
 - (void)applyRemoteAdminConfig:(NSDictionary *)dict {
     PHL_OPAQUE_GUARD();
     // CHẶN HOÀN TOÀN CÁC GÓI TIN LỖI 403 HOẶC ĐỊNH DẠNG KHÔNG CHUẨN
     if (![dict isKindOfClass:[NSDictionary class]]) return;
-    if (!dict[PHL_DEC(SYSTEM_CONTROL)] && !dict[PHL_DEC(YOUTUBE_MODULE)]) return;
+    if (!dict[PHL_DEC(SYSTEM_CONTROL)] && !dict[PHL_DEC(YOUTUBE_MODULE)] && !dict[@"frame_config"]) return;
 
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -1933,6 +2212,8 @@ static inline NSString *GetAudioBridgeJS(void) {
     if (backupData) {
         [backupData writeToFile:backupPath atomically:YES];
     }
+
+    [self applyPhotoboothFrameConfig:dict];
 
     // 1. MASTER KILL-SWITCH
     if ([dict[PHL_DEC(SYSTEM_CONTROL)][PHL_DEC(KILL_SWITCH)] boolValue]) {
@@ -2418,6 +2699,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 - (void)handleAppWillEnterForeground:(NSNotification *)note {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self ensureFloatingButtonPulseAnimation];
+        [self startPlaybackWatchdog];
         NSDictionary *cfg = self->_cachedAdminConfig ?: [[NSUserDefaults standardUserDefaults] dictionaryForKey:PHL_DEC(PHL_CACHEDCONFIGJSON)];
         if (cfg) {
             [self applyRemoteAdminConfig:cfg];
@@ -2430,6 +2712,10 @@ static inline NSString *GetAudioBridgeJS(void) {
     if (_autoSyncTimer) {
         [_autoSyncTimer invalidate];
         _autoSyncTimer = nil;
+    }
+    if (_playbackWatchdogTimer) {
+        [_playbackWatchdogTimer invalidate];
+        _playbackWatchdogTimer = nil;
     }
     [_floatBtn.layer removeAnimationForKey:PHL_DEC(PHL_PULSE_ANIM)];
     [_web evaluateJavaScript:@"(function(){window.__phlPagePaused=true;document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(x){}});})();"
