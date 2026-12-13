@@ -2610,17 +2610,18 @@ static inline NSString *GetAudioBridgeJS(void) {
     __weak typeof(self) weakSelf = self;
     NSURLSessionDownloadTask *task = [[self networkSession] downloadTaskWithRequest:request
                                                                   completionHandler:^(NSURL *tempURL, NSURLResponse *response, NSError *error) {
-        if (!weakSelf) return;
-        @synchronized(weakSelf) {
-            [weakSelf->_cacheInFlightURLs removeObject:urlString];
+        PHLProtectedAudioManager *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        @synchronized(strongSelf) {
+            [strongSelf->_cacheInFlightURLs removeObject:urlString];
         }
         if (error || !tempURL) return;
 
-        NSString *destination = [weakSelf cacheFilePathForURL:urlString];
+        NSString *destination = [strongSelf cacheFilePathForURL:urlString];
         NSError *moveError = nil;
         [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
         if ([[NSFileManager defaultManager] moveItemAtURL:tempURL toURL:[NSURL fileURLWithPath:destination] error:&moveError]) {
-            [weakSelf enforceMusicCacheLimit];
+            [strongSelf enforceMusicCacheLimit];
         } else {
             NSLog(@"PHL music cache move failed: %@", moveError);
         }
