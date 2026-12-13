@@ -13,6 +13,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <Network/Network.h>
 #include <dlfcn.h>
 #include <sys/sysctl.h>
 #include <mach-o/dyld.h>
@@ -614,8 +615,16 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     // CÔNG NGHỆ CHỐNG TRỄ & CHỐNG LẶP LỖI DAO ĐỘNG
     NSString *_lastKnownCommitSHA;
     NSString *_lastConfigETag;
+    NSString *_playlistETag;
+    NSString *_lastCommandID;
     BOOL _isSyncingConfig;
     BOOL _isTransitioningTrack;
+    NSURLSession *_networkSession;
+    dispatch_queue_t _adminQueue;
+    nw_path_monitor_t _pathMonitor;
+    AVPlayerItem *_prefetchedItem;
+    NSInteger _prefetchedIndex;
+    NSMutableSet<NSString *> *_cacheInFlightURLs;
 
     // FIX v2.2: MUTUAL AUDIO EXCLUSION YOUTUBE ↔ GITHUB
     // _pausedByYouTube = YES khi GitHub bị dừng do YouTube bắt đầu phát
@@ -642,6 +651,18 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
 }
 + (instancetype)sharedInstance;
 - (void)initializeFramework;
+- (NSURLSession *)networkSession;
+- (BOOL)beginAdminSync;
+- (void)endAdminSync;
+- (void)fetchRemoteAdminConfigOnAdminQueue;
+- (void)configureNetworkMonitor;
+- (void)prefetchNextTrack;
+- (void)prefetchTwoMegabytesForURL:(NSURL *)url;
+- (NSString *)musicCacheDirectory;
+- (NSString *)cacheFilePathForURL:(NSString *)urlString;
+- (void)cacheRemoteSongAtURL:(NSURL *)url;
+- (NSURL *)cachedURLForSongURL:(NSString *)urlString;
+- (void)enforceMusicCacheLimit;
 - (void)ensureFloatingButtonPulseAnimation;
 - (void)handleAppDidBecomeActive:(NSNotification *)note;
 - (void)handleAppWillEnterForeground:(NSNotification *)note;
@@ -876,6 +897,10 @@ static inline NSString *GetAudioBridgeJS(void) {
         _isSyncingConfig = NO;
         _isTransitioningTrack = NO;
         _pausedByYouTube = NO;
+        _prefetchedIndex = NSNotFound;
+        _cacheInFlightURLs = [[NSMutableSet alloc] init];
+        _adminQueue = dispatch_queue_create("com.phamlong.admin", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(_adminQueue, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
 
         // MẶC ĐỊNH AN TOÀN: NẠP TRẠNG THÁI YOUTUBE TỪ BỘ NHỚ LƯU TRỮ TRƯỚC ĐÓ
         _isYouTubeEnabled = [ud objectForKey:@"PHL_Cached_YT_Enabled"] ? [ud boolForKey:@"PHL_Cached_YT_Enabled"] : YES;
@@ -889,6 +914,8 @@ static inline NSString *GetAudioBridgeJS(void) {
         _gain = [ud objectForKey:PHL_DEC(PHL_INDEPENDENTAUDIOGAIN)] ? [ud floatForKey:PHL_DEC(PHL_INDEPENDENTAUDIOGAIN)] : 1.0f;
         _lastKnownCommitSHA = [ud stringForKey:PHL_DEC(PHL_LASTCOMMITSHA)];
         _lastConfigETag = [ud stringForKey:PHL_DEC(PHL_LASTCONFIGETAG)];
+        _playlistETag = [ud stringForKey:@"PHL_LastPlaylistETag"];
+        _lastCommandID = [ud stringForKey:@"PHL_LastCommandID"];
 
         // FIX v2.5: Mặc định theme Màu Hồng #FF85C0 và hiệu ứng thở nút nổi
         _enablePulseGlow = YES;
@@ -921,6 +948,8 @@ static inline NSString *GetAudioBridgeJS(void) {
         }
 
         [self configureAudioSession];
+        [self networkSession];
+        [self configureNetworkMonitor];
 
         // LẮNG NGHE NGẮT PHIÊN ÂM THANH (CUỘC GỌI ĐẾN / BÁO THỨC) ĐỂ TỰ ĐỘNG TIẾP TỤC PHÁT
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -943,6 +972,58 @@ static inline NSString *GetAudioBridgeJS(void) {
                                                    object:nil];
     }
     return self;
+}
+
+- (NSURLSession *)networkSession {
+    if (!_networkSession) {
+        NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
+        configuration.timeoutIntervalForRequest = 7.0;
+        configuration.timeoutIntervalForResource = 30.0;
+        configuration.HTTPMaximumConnectionsPerHost = 2;
+        configuration.requestCachePolicy = NSURLRequestUseProtocolCachePolicy;
+        configuration.URLCache = [[NSURLCache alloc] initWithMemoryCapacity:4 * 1024 * 1024
+                                                              diskCapacity:32 * 1024 * 1024
+                                                                  diskPath:@"phl-network-cache"];
+        _networkSession = [NSURLSession sessionWithConfiguration:configuration delegate:nil delegateQueue:nil];
+    }
+    return _networkSession;
+}
+
+- (BOOL)beginAdminSync {
+    @synchronized(self) {
+        if (_isSyncingConfig) return NO;
+        _isSyncingConfig = YES;
+        return YES;
+    }
+}
+
+- (void)endAdminSync {
+    @synchronized(self) {
+        _isSyncingConfig = NO;
+    }
+}
+
+- (void)dealloc {
+    if (_pathMonitor) {
+        nw_path_monitor_cancel(_pathMonitor);
+        _pathMonitor = NULL;
+    }
+    [_networkSession invalidateAndCancel];
+}
+
+- (void)configureNetworkMonitor {
+    if (_pathMonitor) return;
+    _pathMonitor = nw_path_monitor_create();
+    nw_path_monitor_set_queue(_pathMonitor, _adminQueue);
+    __weak typeof(self) weakSelf = self;
+    nw_path_monitor_set_update_handler(_pathMonitor, ^(nw_path_t path) {
+        if (nw_path_get_status(path) == nw_path_status_satisfied) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf fetchRemoteAdminConfig];
+            });
+        }
+    });
+    nw_path_monitor_start(_pathMonitor);
 }
 
 #pragma mark - XỬ LÝ CHUYỂN BÀI THÔNG MINH (BÀI HOT ĐẦU TIÊN • BỎ QUA ĐÃ PHÁT • CHỐNG IM LẶNG)
@@ -1071,6 +1152,13 @@ static inline NSString *GetAudioBridgeJS(void) {
     if (CMTIME_IS_VALID(cur) && CMTIME_IS_VALID(dur) && dur.value > 0) {
         Float64 cSec = CMTimeGetSeconds(cur);
         Float64 dSec = CMTimeGetSeconds(dur);
+        if (dSec > 1.5 && cSec >= dSec * 0.70) {
+            [self prefetchNextTrack];
+            NSDictionary *currentSong = (_idx >= 0 && _idx < (NSInteger)_playlist.count)
+                ? _playlist[_idx]
+                : nil;
+            [self cacheRemoteSongAtURL:[NSURL URLWithString:currentSong[PHL_DEC(URL)]]];
+        }
         if (dSec > 1.5 && cSec >= (dSec - 0.45)) {
             // Đã hết bài nhưng hệ điều hành không bắn notification -> Watchdog chủ động chuyển bài!
             [self advanceToNextTrackAuto];
@@ -1108,6 +1196,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     NSError *err = nil;
     AVAudioSession *s = [AVAudioSession sharedInstance];
     [s setCategory:AVAudioSessionCategoryPlayback withOptions:(AVAudioSessionCategoryOptionMixWithOthers | AVAudioSessionCategoryOptionAllowAirPlay) error:&err];
+    [s setPreferredIOBufferDuration:0.005 error:&err];
     [s setActive:YES error:&err];
 }
 
@@ -1201,8 +1290,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:rawLogo]
                                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                    timeoutInterval:6.0];
-    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self networkSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         if (!e && d && d.length > 0) {
             UIImage *img = [UIImage imageWithData:d];
             if (img) {
@@ -1663,23 +1751,26 @@ static inline NSString *GetAudioBridgeJS(void) {
 #pragma mark - BỘ ĐỒNG BỘ ZERO-LATENCY (CÔNG NGHỆ DIRECT GIT PROTOCOL • KHÔNG HẠN MỨC RATE LIMIT)
 
 - (void)fetchRemoteAdminConfig {
-    if (_isSyncingConfig) return;
-    _isSyncingConfig = YES;
+    dispatch_async(_adminQueue, ^{
+        [self fetchRemoteAdminConfigOnAdminQueue];
+    });
+}
+
+- (void)fetchRemoteAdminConfigOnAdminQueue {
+    if (![self beginAdminSync]) return;
 
     // TẦNG 1: DÙNG GIT WIRE PROTOCOL LẤY COMMIT SHA TRỰC TIẾP
     NSString *refsUrlStr = PHL_DecryptString(kEnc_GIT_INFO_REFS, kLen_GIT_INFO_REFS);
     NSURL *refsUrl = [NSURL URLWithString:refsUrlStr];
     if (!refsUrl) {
-        _isSyncingConfig = NO;
+        [self endAdminSync];
         [self fallbackFetchApiConfig];
         return;
     }
 
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:refsUrl cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:4.0];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:refsUrl cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:4.0];
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
-    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
-
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self networkSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (!e && d && hr.statusCode == 200) {
             NSString *rawText = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
@@ -1691,7 +1782,7 @@ static inline NSString *GetAudioBridgeJS(void) {
                     if (sha.length == 40 && [sha rangeOfCharacterFromSet:[hexChars invertedSet]].location == NSNotFound) {
                         // NẾU COMMIT SHA KHÔNG ĐỔI -> DỮ LIỆU ĐANG MỚI NHẤT, KHÔNG CẦN TẢI LẠI
                         if (self->_lastKnownCommitSHA && [sha isEqualToString:self->_lastKnownCommitSHA]) {
-                            self->_isSyncingConfig = NO;
+                            [self endAdminSync];
                             dispatch_async(dispatch_get_main_queue(), ^{
                                 [self ensureFloatingButtonPulseAnimation];
                                 if (self->_cachedAdminConfig) {
@@ -1718,15 +1809,13 @@ static inline NSString *GetAudioBridgeJS(void) {
 
 - (void)downloadConfigFromURL:(NSURL *)url commitSHA:(NSString *)sha {
     if (!url) {
-        _isSyncingConfig = NO;
+        [self endAdminSync];
         return;
     }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5.0];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:5.0];
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
-    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
-
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        self->_isSyncingConfig = NO;
+    [[[self networkSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        [self endAdminSync];
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (!e && d && hr.statusCode == 200) {
             NSError *jsonErr = nil;
@@ -1750,27 +1839,26 @@ static inline NSString *GetAudioBridgeJS(void) {
     NSString *apiUrlStr = PHL_DecryptString(kEnc_GITHUB_API_CFG, kLen_GITHUB_API_CFG);
     NSURL *apiUrl = [NSURL URLWithString:apiUrlStr];
     if (!apiUrl) {
-        _isSyncingConfig = NO;
+        [self endAdminSync];
         [self fallbackFetchDirectRawConfig];
         return;
     }
 
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:apiUrl cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5.0];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:apiUrl cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:5.0];
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
-    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
     if (_lastConfigETag && _lastConfigETag.length > 0) {
         [req setValue:_lastConfigETag forHTTPHeaderField:@"If-None-Match"];
     }
 
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    [[[self networkSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (hr && hr.statusCode == 304) {
-            self->_isSyncingConfig = NO;
+            [self endAdminSync];
             return;
         }
 
         if (!e && d && hr && hr.statusCode == 200) {
-            self->_isSyncingConfig = NO;
+            [self endAdminSync];
             NSString *etag = hr.allHeaderFields[@"ETag"];
             if (etag) {
                 self->_lastConfigETag = etag;
@@ -1803,15 +1891,13 @@ static inline NSString *GetAudioBridgeJS(void) {
     NSString *rawUrlStr = PHL_DecryptString(kEnc_GITHUB_RAW_CFG, kLen_GITHUB_RAW_CFG);
     NSURL *rawUrl = [NSURL URLWithString:rawUrlStr];
     if (!rawUrl) {
-        _isSyncingConfig = NO;
+        [self endAdminSync];
         return;
     }
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:rawUrl cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5.0];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:rawUrl cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:5.0];
     [req setValue:@"PHL-Engine/1.0" forHTTPHeaderField:@"User-Agent"];
-    [req setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
-
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        self->_isSyncingConfig = NO;
+    [[[self networkSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        [self endAdminSync];
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
         if (!e && d && hr && hr.statusCode == 200) {
             NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
@@ -1965,9 +2051,15 @@ static inline NSString *GetAudioBridgeJS(void) {
 
     // 8. POPUP THÔNG BÁO TỪ ADMIN — CHỈ HIỆN 1 LẦN KHI MỞ ỨNG DỤNG
     NSDictionary *ann = dict[PHL_DEC(ANNOUNCEMENT)];
-    if (ann && [ann[@"show"] boolValue]) {
+    if ([ann isKindOfClass:[NSDictionary class]] && [ann[@"show"] boolValue]) {
         _cachedAnnouncement = ann;
-        if (!_hasShownLaunchAnnouncement) {
+        NSString *commandID = [ann[@"id"] isKindOfClass:[NSString class]] ? ann[@"id"] : nil;
+        BOOL isNewCommand = commandID.length > 0 && ![commandID isEqualToString:_lastCommandID];
+        if (isNewCommand || (!commandID && !_hasShownLaunchAnnouncement)) {
+            if (commandID.length > 0) {
+                _lastCommandID = commandID;
+                [[NSUserDefaults standardUserDefaults] setObject:commandID forKey:@"PHL_LastCommandID"];
+            }
             _hasShownLaunchAnnouncement = YES;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self showAnnouncementPopup];
@@ -2339,6 +2431,9 @@ static inline NSString *GetAudioBridgeJS(void) {
         [_autoSyncTimer invalidate];
         _autoSyncTimer = nil;
     }
+    [_floatBtn.layer removeAnimationForKey:PHL_DEC(PHL_PULSE_ANIM)];
+    [_web evaluateJavaScript:@"(function(){window.__phlPagePaused=true;document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(x){}});})();"
+           completionHandler:nil];
 }
 
 - (void)fetchRemotePlaylist {
@@ -2352,22 +2447,32 @@ static inline NSString *GetAudioBridgeJS(void) {
     }
     if (!u) return;
 
-    NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    NSURLSession *s = [NSURLSession sessionWithConfiguration:c];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:u
+                                                              cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                          timeoutInterval:7.0];
+    if (_playlistETag.length > 0) {
+        [request setValue:_playlistETag forHTTPHeaderField:@"If-None-Match"];
+    }
 
-    NSURLSessionDataTask *t = [s dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+    NSURLSessionDataTask *t = [[self networkSession] dataTaskWithRequest:request completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSHTTPURLResponse *hr = (NSHTTPURLResponse *)r;
+        if (hr && hr.statusCode == 304) return;
         if (e || !d || hr.statusCode != 200) {
             // NẾU URL THEO SHA THẤT BẠI -> DỰ PHÒNG THEO RAW MAIN
             if (self->_lastKnownCommitSHA) {
                 NSURL *fallbackU = [NSURL URLWithString:PHL_DecryptString(kEnc_GITHUB_RAW_PLAYLIST, kLen_GITHUB_RAW_PLAYLIST)];
-                [[[NSURLSession sharedSession] dataTaskWithURL:fallbackU completionHandler:^(NSData *fd, NSURLResponse *fr, NSError *fe) {
+                [[[self networkSession] dataTaskWithURL:fallbackU completionHandler:^(NSData *fd, NSURLResponse *fr, NSError *fe) {
                     if (!fe && fd && ((NSHTTPURLResponse *)fr).statusCode == 200) {
                         [self parseAndApplyPlaylistData:fd];
                     }
                 }] resume];
             }
             return;
+        }
+        NSString *etag = hr.allHeaderFields[@"ETag"];
+        if (etag.length > 0) {
+            self->_playlistETag = etag;
+            [[NSUserDefaults standardUserDefaults] setObject:etag forKey:@"PHL_LastPlaylistETag"];
         }
         [self parseAndApplyPlaylistData:d];
     }];
@@ -2437,6 +2542,135 @@ static inline NSString *GetAudioBridgeJS(void) {
     _titleLbl.attributedText = attr;
 }
 
+- (NSString *)musicCacheDirectory {
+    NSString *root = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *directory = [root stringByAppendingPathComponent:@"phl-music-cache"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:directory
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    return directory;
+}
+
+- (NSString *)cacheFilePathForURL:(NSString *)urlString {
+    NSString *fileName = [NSString stringWithFormat:@"%lu.cache", (unsigned long)urlString.hash];
+    return [[self musicCacheDirectory] stringByAppendingPathComponent:fileName];
+}
+
+- (NSURL *)cachedURLForSongURL:(NSString *)urlString {
+    if (urlString.length == 0) return nil;
+    NSString *path = [self cacheFilePathForURL:urlString];
+    NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    if ([attributes[NSFileSize] unsignedLongLongValue] > 0) {
+        return [NSURL fileURLWithPath:path];
+    }
+    return nil;
+}
+
+- (void)enforceMusicCacheLimit {
+    NSString *directory = [self musicCacheDirectory];
+    NSArray<NSURL *> *urls = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:[NSURL fileURLWithPath:directory]
+                                                           includingPropertiesForKeys:@[NSURLContentModificationDateKey, NSURLFileSizeKey]
+                                                                              options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                                                error:nil];
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    unsigned long long totalSize = 0;
+    for (NSURL *url in urls) {
+        NSDictionary *values = [url resourceValuesForKeys:@[NSURLContentModificationDateKey, NSURLFileSizeKey] error:nil];
+        unsigned long long size = [values[NSURLFileSizeKey] unsignedLongLongValue];
+        NSDate *date = values[NSURLContentModificationDateKey] ?: [NSDate distantPast];
+        totalSize += size;
+        [entries addObject:@{@"url": url, @"date": date, @"size": @(size)}];
+    }
+    [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"date"] compare:b[@"date"]];
+    }];
+
+    const unsigned long long limit = 150ULL * 1024ULL * 1024ULL;
+    for (NSDictionary *entry in entries) {
+        if (totalSize <= limit) break;
+        unsigned long long size = [entry[@"size"] unsignedLongLongValue];
+        NSError *error = nil;
+        [[NSFileManager defaultManager] removeItemAtURL:entry[@"url"] error:&error];
+        if (!error) totalSize -= size;
+    }
+}
+
+- (void)cacheRemoteSongAtURL:(NSURL *)url {
+    if (!url || url.isFileURL) return;
+    NSString *urlString = url.absoluteString;
+    @synchronized(self) {
+        if ([self cachedURLForSongURL:urlString] || [_cacheInFlightURLs containsObject:urlString]) return;
+        [_cacheInFlightURLs addObject:urlString];
+    }
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                              cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                          timeoutInterval:7.0];
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDownloadTask *task = [[self networkSession] downloadTaskWithRequest:request
+                                                                  completionHandler:^(NSURL *tempURL, NSURLResponse *response, NSError *error) {
+        if (!weakSelf) return;
+        @synchronized(weakSelf) {
+            [weakSelf->_cacheInFlightURLs removeObject:urlString];
+        }
+        if (error || !tempURL) return;
+
+        NSString *destination = [weakSelf cacheFilePathForURL:urlString];
+        NSError *moveError = nil;
+        [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
+        if ([[NSFileManager defaultManager] moveItemAtURL:tempURL toURL:[NSURL fileURLWithPath:destination] error:&moveError]) {
+            [weakSelf enforceMusicCacheLimit];
+        } else {
+            NSLog(@"PHL music cache move failed: %@", moveError);
+        }
+    }];
+    [task resume];
+}
+
+- (void)prefetchTwoMegabytesForURL:(NSURL *)url {
+    if (!url) return;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                              cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                          timeoutInterval:7.0];
+    [request setValue:@"bytes=0-2097151" forHTTPHeaderField:@"Range"];
+    [[[self networkSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)data;
+        (void)response;
+        (void)error;
+    }] resume];
+}
+
+- (void)prefetchNextTrack {
+    if (_playlist.count < 2 || _idx < 0) return;
+    NSInteger nextIndex = NSNotFound;
+    NSInteger totalCount = (NSInteger)_playlist.count;
+    for (NSInteger step = 1; step <= totalCount; step++) {
+        NSInteger candidate = (_idx + step) % totalCount;
+        NSString *candidateURL = _playlist[candidate][PHL_DEC(URL)];
+        if (candidateURL.length > 0 && ![_playedSongURLs containsObject:candidateURL]) {
+            nextIndex = candidate;
+            break;
+        }
+    }
+    if (nextIndex == NSNotFound) {
+        nextIndex = (_idx + 1) % totalCount;
+    }
+    if (_prefetchedIndex == nextIndex && _prefetchedItem) return;
+
+    NSString *urlString = _playlist[nextIndex][PHL_DEC(URL)];
+    NSURL *remoteURL = [NSURL URLWithString:urlString];
+    NSURL *playURL = [self cachedURLForSongURL:urlString] ?: remoteURL;
+    if (!playURL) return;
+
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:playURL
+                                            options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+    _prefetchedItem = [AVPlayerItem playerItemWithAsset:asset];
+    _prefetchedIndex = nextIndex;
+    [asset loadValuesAsynchronouslyForKeys:@[@"playable"] completionHandler:nil];
+    [self prefetchTwoMegabytesForURL:remoteURL];
+}
+
 - (void)playSongAtIndex:(NSInteger)index {
     PHL_OPAQUE_GUARD();
     if (index < 0 || index >= (NSInteger)_playlist.count) return;
@@ -2446,7 +2680,7 @@ static inline NSString *GetAudioBridgeJS(void) {
     NSString *uStr = song[PHL_DEC(URL)];
     if (!uStr || uStr.length == 0) return;
 
-    NSURL *u = [NSURL URLWithString:uStr];
+    NSURL *u = [self cachedURLForSongURL:uStr] ?: [NSURL URLWithString:uStr];
     if (!u) return;
 
     [self pauseWebMediaIfPlaying];
@@ -2465,7 +2699,13 @@ static inline NSString *GetAudioBridgeJS(void) {
         [[NSNotificationCenter defaultCenter] removeObserver:self name:AVPlayerItemFailedToPlayToEndTimeNotification object:_playerItem];
     }
 
-    _playerItem = [AVPlayerItem playerItemWithURL:u];
+    if (index == _prefetchedIndex && _prefetchedItem) {
+        _playerItem = _prefetchedItem;
+        _prefetchedItem = nil;
+        _prefetchedIndex = NSNotFound;
+    } else {
+        _playerItem = [AVPlayerItem playerItemWithURL:u];
+    }
 
     // CHỈ ĐĂNG KÝ OBSERVER CHUYỂN BÀI DUY NHẤT CHO _playerItem HIỆN TẠI
     [[NSNotificationCenter defaultCenter] addObserver:self
