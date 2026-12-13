@@ -2910,3 +2910,6 @@ __attribute__((constructor)) static void LibraryEntryPoint(void) {
         [[PHLProtectedAudioManager sharedInstance] initializeFramework];
     });
 }
+
+    });
+}
