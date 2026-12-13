@@ -14,7 +14,7 @@
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Network/Network.h>
-#import <os/lock.h>
+#import <pthread.h>
 #include <dlfcn.h>
 #include <sys/sysctl.h>
 #include <mach-o/dyld.h>
@@ -634,7 +634,7 @@ static inline UIColor *ColorFromHex(NSString *hexString, UIColor *fallback) {
     NSInteger _consecutiveErrorCount;
     NSInteger _currentURLAttempt;
     dispatch_source_t _sleepTimer;
-    os_unfair_lock _gainLock;
+    pthread_mutex_t _gainLock;
     BOOL _repOne;
     float _gain;
 
@@ -961,7 +961,7 @@ static inline NSString *GetAudioBridgeJS(void) {
         _wasPausedForResign = NO;
         _consecutiveErrorCount = 0;
         _currentURLAttempt = 0;
-        os_unfair_lock_init(&_gainLock);
+        pthread_mutex_init(&_gainLock, NULL);
         _prefetchedIndex = NSNotFound;
         _cacheInFlightURLs = [[NSMutableSet alloc] init];
         _adminQueue = dispatch_queue_create("com.phamlong.admin", DISPATCH_QUEUE_SERIAL);
@@ -1109,6 +1109,7 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)dealloc {
+    pthread_mutex_destroy(&_gainLock);
     if (_pathMonitor) {
         nw_path_monitor_cancel(_pathMonitor);
         _pathMonitor = NULL;
@@ -1367,10 +1368,10 @@ static inline NSString *GetAudioBridgeJS(void) {
 }
 
 - (void)applyIndependentGain:(float)val {
-    os_unfair_lock_lock(&_gainLock);
+    pthread_mutex_lock(&_gainLock);
     _gain = MAX(0.0f, MIN(_maxAllowedGain, val));
     float gainValue = _gain;
-    os_unfair_lock_unlock(&_gainLock);
+    pthread_mutex_unlock(&_gainLock);
     [[NSUserDefaults standardUserDefaults] setFloat:_gain forKey:PHL_DEC(PHL_INDEPENDENTAUDIOGAIN)];
 
     if (_gainLbl) {
